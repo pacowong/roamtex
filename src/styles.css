@@ -96,7 +96,9 @@ button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px sol
 .button-icon svg, .button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .text-button { display: inline-flex; gap: 5px; align-items: center; margin: 10px 0 0; padding: 0; border: 0; background: transparent; color: #587969; font-size: 9px; font-weight: 600; cursor: pointer; }
 .text-button:hover { color: #254b3b; }
+.text-button:disabled { color: #9aa29e; cursor: not-allowed; }
 .text-button svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.folder-picker-note { margin: 5px 0 0; color: #9aa29e; font-size: 8px; line-height: 1.45; }
 .sidebar-footer { padding: 17px 3px 0; display: flex; align-items: center; gap: 5px; white-space: nowrap; color: #a0a8a4; font-size: 8px; }
 .secure-lock { display: inline-flex; margin-right: 2px; }
 .secure-lock svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }

@@ -3,6 +3,9 @@ import { marked } from "marked";
 import "./styles.css";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() ?? "";
+const PICKER_API_KEY = import.meta.env.VITE_GOOGLE_API_KEY?.trim() ?? "";
+const GOOGLE_PROJECT_NUMBER = import.meta.env.VITE_GOOGLE_PROJECT_NUMBER?.trim() ?? "";
+const PICKER_CONFIGURED = Boolean(PICKER_API_KEY && GOOGLE_PROJECT_NUMBER);
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 const APP_FOLDER_NAME = "Paper Anywhere";
 const APP_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
@@ -10,6 +13,7 @@ const APP_FOLDER_PROPERTY_VALUE = "workspace-folder-v1";
 const APP_FILE_NAME = "Paper Anywhere - Markdown Sync Test.md";
 const APP_PROPERTY_KEY = "paperAnywhereWorkspace";
 const APP_PROPERTY_VALUE = "markdown-sync-pilot-v1";
+const APP_FOLDER_ID_PROPERTY = "paperAnywhereFolderId";
 const DEFAULT_CONTENT = `# Research notes
 
 This is the first Paper Anywhere sync test. Edit this Markdown file on one device, then open the same workspace on another device to check Drive sync.
@@ -30,6 +34,8 @@ type StoredDraft = {
   baselineContent: string;
   fileId: string | null;
   version: string | null;
+  folderId?: string | null;
+  folderName?: string | null;
   updatedAt: number;
 };
 
@@ -41,6 +47,7 @@ type DriveFile = {
   version?: string;
   webViewLink?: string;
   parents?: string[];
+  appProperties?: Record<string, string>;
 };
 
 type PendingConflict = {
@@ -77,6 +84,8 @@ app.innerHTML = `
           <h2 id="drive-card-title">Google Drive</h2>
           <p id="drive-card-copy">Connect to sync this file between your devices.</p>
           <button class="button button-dark button-full" id="connect-button" type="button"><span class="button-icon"><svg viewBox="0 0 20 20"><path d="M10 3v9m0 0 3-3m-3 3L7 9M4 13v3h12v-3"/></svg></span><span id="connect-button-label">Connect Drive</span></button>
+          <button class="text-button hidden" id="choose-folder-button" type="button">Choose another folder</button>
+          <p class="folder-picker-note hidden" id="folder-picker-note">Google Picker setup is needed to enable folder selection.</p>
           <button class="text-button hidden" id="open-drive-button" type="button">Open file in Drive <svg viewBox="0 0 16 16"><path d="M6 3h7v7m0-7L6 10"/><path d="M11 9v4H3V5h4"/></svg></button>
         </section>
 
@@ -149,6 +158,8 @@ let currentDraft: StoredDraft = {
   baselineContent: DEFAULT_CONTENT,
   fileId: null,
   version: null,
+  folderId: null,
+  folderName: null,
   updatedAt: Date.now(),
 };
 let pendingConflict: PendingConflict | null = null;
@@ -158,6 +169,10 @@ let isBusy = false;
 let isPreview = false;
 let toastTimer: number | undefined;
 let databasePromise: Promise<IDBDatabase> | null = null;
+let pickerLibraryPromise: Promise<void> | null = null;
+
+const chooseFolderButton = document.querySelector<HTMLButtonElement>("#choose-folder-button")!;
+const folderPickerNote = document.querySelector<HTMLElement>("#folder-picker-note")!;
 
 function setSyncStatus(message: string, mode: "local" | "syncing" | "synced" | "error" = "local") {
   syncStatus.textContent = message;
@@ -176,9 +191,22 @@ function setBusy(busy: boolean) {
   isBusy = busy;
   connectButton.disabled = busy || !CLIENT_ID;
   syncButton.disabled = busy || !accessToken || !currentDraft.fileId || !navigator.onLine;
+  chooseFolderButton.disabled = busy || !PICKER_CONFIGURED;
   const buttonLabel = document.querySelector<HTMLSpanElement>("#connect-button-label");
   if (buttonLabel) buttonLabel.textContent = busy ? "Connecting…" : accessToken ? "Drive connected" : "Connect Drive";
   document.querySelector("#sync-button-label")!.textContent = busy ? "Syncing…" : "Sync now";
+}
+
+function updateDriveCard() {
+  const connected = Boolean(accessToken);
+  document.querySelector("#drive-state-pill")!.textContent = connected ? "Connected" : "Not connected";
+  document.querySelector("#drive-state-pill")!.className = `state-pill ${connected ? "connected" : "disconnected"}`;
+  document.querySelector("#drive-card-copy")!.textContent = connected
+    ? `This file syncs with your Google Drive. Folder: ${currentDraft.folderName ?? APP_FOLDER_NAME}.`
+    : "Connect to sync this file between your devices.";
+  chooseFolderButton.classList.toggle("hidden", !connected);
+  chooseFolderButton.disabled = !PICKER_CONFIGURED || isBusy;
+  folderPickerNote.classList.toggle("hidden", !connected || PICKER_CONFIGURED);
 }
 
 function updateCounts() {
@@ -317,7 +345,7 @@ async function findWorkspaceFolder(): Promise<DriveFile | null> {
     q: query,
     pageSize: "5",
     orderBy: "modifiedTime desc",
-    fields: "files(id,name,mimeType,modifiedTime,version,webViewLink,parents)",
+    fields: "files(id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties)",
   });
   const result = await driveRequest<{ files?: DriveFile[] }>(`/files?${params}`);
   return result.files?.[0] ?? null;
@@ -329,7 +357,7 @@ async function createWorkspaceFolder(): Promise<DriveFile> {
     mimeType: APP_FOLDER_MIME_TYPE,
     appProperties: { [APP_PROPERTY_KEY]: APP_FOLDER_PROPERTY_VALUE },
   };
-  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents" });
+  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties" });
   return driveRequest<DriveFile>(`/files?${params}`, {
     method: "POST",
     headers: { "Content-Type": "application/json; charset=UTF-8" },
@@ -342,46 +370,41 @@ async function ensureWorkspaceFolder(): Promise<DriveFile> {
   return found ?? createWorkspaceFolder();
 }
 
-async function findTestFile(folderId: string): Promise<DriveFile | null> {
-  const query = `'${folderId}' in parents and appProperties has { key='${APP_PROPERTY_KEY}' and value='${APP_PROPERTY_VALUE}' } and trashed=false`;
-  const params = new URLSearchParams({
-    q: query,
-    pageSize: "10",
-    orderBy: "modifiedTime desc",
-    fields: "files(id,name,mimeType,modifiedTime,version,webViewLink,parents)",
-  });
-  const result = await driveRequest<{ files?: DriveFile[] }>(`/files?${params}`);
-  return result.files?.[0] ?? null;
-}
-
 async function findPreviousTestFile(): Promise<DriveFile | null> {
   const query = `name='${APP_FILE_NAME}' and mimeType='text/markdown' and appProperties has { key='${APP_PROPERTY_KEY}' and value='${APP_PROPERTY_VALUE}' } and trashed=false`;
   const params = new URLSearchParams({
     q: query,
     pageSize: "10",
     orderBy: "modifiedTime desc",
-    fields: "files(id,name,mimeType,modifiedTime,version,webViewLink,parents)",
+    fields: "files(id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties)",
   });
   const result = await driveRequest<{ files?: DriveFile[] }>(`/files?${params}`);
   return result.files?.[0] ?? null;
 }
 
-async function moveTestFile(file: DriveFile, folderId: string): Promise<DriveFile> {
-  const params = new URLSearchParams({
-    addParents: folderId,
-    fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents",
-  });
-  if (file.parents?.length) params.set("removeParents", file.parents.join(","));
+async function assignFileToFolder(file: DriveFile, folder: DriveFile): Promise<DriveFile> {
+  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties" });
+  if (!file.parents?.includes(folder.id)) {
+    params.set("addParents", folder.id);
+    if (file.parents?.length) params.set("removeParents", file.parents.join(","));
+  }
+  const appProperties = { ...file.appProperties, [APP_FOLDER_ID_PROPERTY]: folder.id };
   return driveRequest<DriveFile>(`/files/${encodeURIComponent(file.id)}?${params}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json; charset=UTF-8" },
-    body: "{}",
+    body: JSON.stringify({ appProperties }),
   });
 }
 
 async function getFile(fileId: string): Promise<DriveFile> {
-  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink" });
+  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties" });
   return driveRequest<DriveFile>(`/files/${encodeURIComponent(fileId)}?${params}`);
+}
+
+async function getFolder(folderId: string): Promise<DriveFile> {
+  const folder = await getFile(folderId);
+  if (folder.mimeType !== APP_FOLDER_MIME_TYPE) throw new Error("The selected Google Drive folder is no longer available.");
+  return folder;
 }
 
 async function readFileContent(fileId: string): Promise<string> {
@@ -408,19 +431,108 @@ function multipartBody(metadata: Record<string, unknown>, content: string) {
   return { boundary, body };
 }
 
-async function createTestFile(content: string, folderId: string): Promise<DriveFile> {
+async function createTestFile(content: string, folder: DriveFile): Promise<DriveFile> {
   const { boundary, body } = multipartBody({
     name: APP_FILE_NAME,
     mimeType: "text/markdown",
-    parents: [folderId],
+    parents: [folder.id],
     description: "Markdown sync test file created by Paper Anywhere.",
-    appProperties: { [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE },
+    appProperties: {
+      [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
+      [APP_FOLDER_ID_PROPERTY]: folder.id,
+    },
   }, content);
   return driveUploadRequest<DriveFile>("/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,version,webViewLink", {
     method: "POST",
     headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
     body,
   });
+}
+
+function loadGooglePicker(): Promise<void> {
+  if (window.google?.picker && window.gapi) return Promise.resolve();
+  if (pickerLibraryPromise) return pickerLibraryPromise;
+  const loading = new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://apis.google.com/js/api.js";
+    script.async = true;
+    script.onload = () => {
+      if (!window.gapi) {
+        reject(new Error("Google Picker did not load. Please try again."));
+        return;
+      }
+      window.gapi.load("picker", {
+        callback: () => window.google?.picker ? resolve() : reject(new Error("Google Picker did not load. Please try again.")),
+      });
+    };
+    script.onerror = () => reject(new Error("Could not load Google Picker. Check your connection and try again."));
+    document.head.append(script);
+  }).catch((error: unknown) => {
+    pickerLibraryPromise = null;
+    throw error;
+  });
+  pickerLibraryPromise = loading;
+  return loading;
+}
+
+async function chooseDriveFolder(): Promise<void> {
+  if (!accessToken || !currentDraft.fileId) return;
+  if (!PICKER_CONFIGURED) {
+    showToast("Add the Google Picker API key and project number to enable folder selection.");
+    return;
+  }
+
+  chooseFolderButton.disabled = true;
+  try {
+    await loadGooglePicker();
+    const pickerApi = window.google?.picker;
+    if (!pickerApi || !accessToken) throw new Error("Google Drive disconnected before the folder picker opened.");
+    const folderView = new pickerApi.DocsView(pickerApi.ViewId.FOLDERS)
+      .setIncludeFolders(true)
+      .setSelectFolderEnabled(true);
+    const picker = new pickerApi.PickerBuilder()
+      .addView(folderView)
+      .setOAuthToken(accessToken)
+      .setDeveloperKey(PICKER_API_KEY)
+      .setAppId(GOOGLE_PROJECT_NUMBER)
+      .setCallback((response) => {
+        if (response.action !== pickerApi.Action.PICKED || !response.docs?.[0]) {
+          chooseFolderButton.disabled = !PICKER_CONFIGURED;
+          return;
+        }
+        const selected = response.docs[0];
+        void (async () => {
+          setBusy(true);
+          setSyncStatus("Moving file to the selected folder…", "syncing");
+          try {
+            if (selected.mimeType && selected.mimeType !== APP_FOLDER_MIME_TYPE) {
+              throw new Error("Choose a Google Drive folder.");
+            }
+            const folder = { id: selected.id, name: selected.name, mimeType: APP_FOLDER_MIME_TYPE };
+            const file = await getFile(currentDraft.fileId!);
+            const movedFile = await assignFileToFolder(file, folder);
+            currentDraft.folderId = folder.id;
+            currentDraft.folderName = folder.name;
+            currentDraft.version = movedFile.version ?? currentDraft.version;
+            await persistDraft();
+            setSyncStatus("Synced with Drive", "synced");
+            showToast(`Folder changed to ${folder.name}.`);
+          } catch (error) {
+            setSyncStatus(errorMessage(error), "error");
+            showToast(errorMessage(error));
+          } finally {
+            setBusy(false);
+            updateDriveCard();
+            syncButton.disabled = !accessToken || !currentDraft.fileId || !navigator.onLine;
+          }
+        })();
+      })
+      .build();
+    picker.setVisible(true);
+  } catch (error) {
+    chooseFolderButton.disabled = !PICKER_CONFIGURED;
+    showToast(errorMessage(error));
+  }
 }
 
 async function updateTestFile(fileId: string, content: string): Promise<DriveFile> {
@@ -439,9 +551,7 @@ async function connectAndLoad() {
   try {
     accessToken = await requestAccessToken();
     await initializeDriveFile();
-    document.querySelector("#drive-state-pill")!.textContent = "Connected";
-    document.querySelector("#drive-state-pill")!.className = "state-pill connected";
-    document.querySelector("#drive-card-copy")!.textContent = "This file syncs with your Google Drive.";
+    updateDriveCard();
     connectButton.classList.add("connected-button");
     connectButton.innerHTML = `<span class="button-icon"><svg viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg></span><span id="connect-button-label">Drive connected</span>`;
     syncButton.disabled = !navigator.onLine;
@@ -453,6 +563,7 @@ async function connectAndLoad() {
     showToast(errorMessage(error));
   } finally {
     setBusy(false);
+    updateDriveCard();
     syncButton.disabled = !accessToken || !currentDraft.fileId || !navigator.onLine;
     if (accessToken && currentDraft.fileId && isLocallyDirty() && !pendingConflict && navigator.onLine) {
       void syncDocument();
@@ -462,14 +573,29 @@ async function connectAndLoad() {
 
 async function initializeDriveFile() {
   const stored = await readDraft();
-  const folder = await ensureWorkspaceFolder();
-  let file = await findTestFile(folder.id);
-  if (!file) {
-    const previousFile = await findPreviousTestFile();
-    if (previousFile) file = await moveTestFile(previousFile, folder.id);
+  let file = stored?.fileId ? await getFile(stored.fileId) : await findPreviousTestFile();
+  let folder: DriveFile;
+  if (file) {
+    const savedFolderId = file.appProperties?.[APP_FOLDER_ID_PROPERTY];
+    if (savedFolderId) {
+      folder = await getFolder(savedFolderId);
+      if (!file.parents?.includes(folder.id)) file = await assignFileToFolder(file, folder);
+    } else {
+      folder = await ensureWorkspaceFolder();
+      file = await assignFileToFolder(file, folder);
+    }
+  } else {
+    folder = stored?.folderId ? await getFolder(stored.folderId) : await ensureWorkspaceFolder();
   }
+  currentDraft.folderId = folder.id;
+  currentDraft.folderName = folder.name;
+  if (stored) {
+    stored.folderId = folder.id;
+    stored.folderName = folder.name;
+  }
+
   if (!file) {
-    const created = await createTestFile(currentDraft.content, folder.id);
+    const created = await createTestFile(currentDraft.content, folder);
     currentDraft.fileId = created.id;
     currentDraft.version = created.version ?? null;
     currentDraft.baselineContent = currentDraft.content;
@@ -505,6 +631,7 @@ async function initializeDriveFile() {
     setSyncStatus("Synced with Drive", "synced");
   }
   await updateDriveLink(file);
+  updateDriveCard();
 }
 
 async function syncDocument() {
@@ -600,6 +727,7 @@ function setOnlineState() {
   document.querySelector(".network-indicator")!.classList.toggle("offline", !online);
   document.querySelector("#network-status-small")!.textContent = online ? "Ready to sync" : "Offline · edits stay on this device";
   syncButton.disabled = !online || !accessToken || !currentDraft.fileId || isBusy;
+  updateDriveCard();
   if (online && accessToken) void syncDocument();
   else if (!online) setSyncStatus("Offline · local changes are safe", "local");
 }
@@ -613,6 +741,7 @@ editor.addEventListener("input", () => {
 writeTab.addEventListener("click", () => activateTab("write"));
 previewTab.addEventListener("click", () => activateTab("preview"));
 connectButton.addEventListener("click", () => void connectAndLoad());
+chooseFolderButton.addEventListener("click", () => void chooseDriveFolder());
 syncButton.addEventListener("click", () => void (accessToken ? syncDocument() : connectAndLoad()));
 document.querySelector("#use-drive-button")!.addEventListener("click", () => void useDriveVersion());
 document.querySelector("#keep-local-button")!.addEventListener("click", () => void keepLocalVersion());
@@ -656,6 +785,7 @@ async function boot() {
     editor.value = currentDraft.content;
     updateCounts();
     setSyncStatus("Saved on this device", "local");
+    updateDriveCard();
   } catch (error) {
     setSyncStatus(errorMessage(error), "error");
   }

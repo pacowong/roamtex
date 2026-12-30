@@ -39,6 +39,8 @@ jobs:
       - name: Build app
         env:
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
+          VITE_GOOGLE_API_KEY: ${{ vars.VITE_GOOGLE_API_KEY }}
+          VITE_GOOGLE_PROJECT_NUMBER: ${{ vars.VITE_GOOGLE_PROJECT_NUMBER }}
         run: |
           if [ -z "$VITE_GOOGLE_CLIENT_ID" ]; then
             echo "Set the VITE_GOOGLE_CLIENT_ID Actions variable before deploying."

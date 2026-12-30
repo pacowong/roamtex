@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-type FakeDrive = { content: string; version: number; exists?: boolean; folderExists?: boolean; fileInFolder?: boolean };
+type FakeDrive = { content: string; version: number; exists?: boolean; folderExists?: boolean; fileInFolder?: boolean; folderId?: string };
 
 async function installGoogleMocks(page: Page, drive: FakeDrive) {
   await page.addInitScript(() => {
@@ -14,7 +14,37 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
             }),
           },
         },
+        picker: {
+          Action: { PICKED: "picked", CANCEL: "cancel" },
+          ViewId: { FOLDERS: "folders" },
+          DocsView: class {
+            setIncludeFolders() { return this; }
+            setSelectFolderEnabled() { return this; }
+          },
+          PickerBuilder: class {
+            callback?: (response: { action: string; docs?: { id: string; name: string; mimeType: string }[] }) => void;
+            addView() { return this; }
+            setOAuthToken() { return this; }
+            setDeveloperKey() { return this; }
+            setAppId() { return this; }
+            setCallback(callback: (response: { action: string; docs?: { id: string; name: string; mimeType: string }[] }) => void) { this.callback = callback; return this; }
+            build() {
+              return {
+                setVisible: (visible: boolean) => {
+                  if (visible) this.callback?.({
+                    action: "picked",
+                    docs: [{ id: "selected-folder", name: "Papers", mimeType: "application/vnd.google-apps.folder" }],
+                  });
+                },
+              };
+            }
+          },
+        },
       },
+    });
+    Object.defineProperty(window, "gapi", {
+      configurable: true,
+      value: { load: (_api: string, options: { callback: () => void }) => options.callback() },
     });
   });
   await page.route("https://accounts.google.com/gsi/client", (route) => route.fulfill({ status: 200, contentType: "application/javascript", body: "" }));
@@ -31,6 +61,7 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       await route.fulfill({ status: 204, headers: cors });
       return;
     }
+    const selectedFolderId = drive.folderId ?? "paper-anywhere-folder";
     const file = {
       id: "markdown-test-file",
       name: "Paper Anywhere - Markdown Sync Test.md",
@@ -38,7 +69,11 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       version: String(drive.version),
       modifiedTime: "2026-12-30T00:00:00Z",
       webViewLink: "https://drive.google.test/file/d/markdown-test-file",
-      parents: drive.fileInFolder === false ? ["root"] : ["paper-anywhere-folder"],
+      parents: drive.fileInFolder === false ? ["root"] : [selectedFolderId],
+      appProperties: {
+        paperAnywhereWorkspace: "markdown-sync-pilot-v1",
+        ...(drive.fileInFolder === false ? {} : { paperAnywhereFolderId: selectedFolderId }),
+      },
     };
     const folder = {
       id: "paper-anywhere-folder",
@@ -47,6 +82,18 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       version: "1",
       webViewLink: "https://drive.google.test/drive/folders/paper-anywhere-folder",
     };
+    const chosenFolder = {
+      id: "selected-folder",
+      name: "Papers",
+      mimeType: "application/vnd.google-apps.folder",
+      version: "1",
+      webViewLink: "https://drive.google.test/drive/folders/selected-folder",
+    };
+    if ((path === "/files/selected-folder" || path === "/files/paper-anywhere-folder") && request.method() === "GET") {
+      const selected = path.endsWith("selected-folder");
+      await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(selected ? chosenFolder : folder) });
+      return;
+    }
     if (path === "/files" && request.method() === "GET") {
       const query = url.searchParams.get("q") ?? "";
       const isFolderQuery = query.includes("application/vnd.google-apps.folder");
@@ -74,12 +121,22 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       drive.version = Math.max(1, drive.version + 1);
       drive.exists = true;
       drive.fileInFolder = true;
+      drive.folderId = "paper-anywhere-folder";
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ...file, version: String(drive.version) }) });
       return;
     }
-    if (path === "/files/markdown-test-file" && request.method() === "PATCH" && url.searchParams.has("addParents")) {
+    if (path === "/files/markdown-test-file" && request.method() === "PATCH" && request.headers()["content-type"]?.startsWith("application/json")) {
+      const metadata = JSON.parse(request.postData() ?? "{}") as { appProperties?: { paperAnywhereFolderId?: string } };
+      drive.folderId = url.searchParams.get("addParents") ?? metadata.appProperties?.paperAnywhereFolderId ?? drive.folderId ?? "paper-anywhere-folder";
       drive.fileInFolder = true;
-      await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(file) });
+      drive.version += 1;
+      const updatedFile = {
+        ...file,
+        version: String(drive.version),
+        parents: [drive.folderId],
+        appProperties: { ...file.appProperties, paperAnywhereFolderId: drive.folderId },
+      };
+      await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(updatedFile) });
       return;
     }
     if (path === "/files/markdown-test-file" && url.searchParams.get("alt") === "media") {
@@ -137,6 +194,24 @@ test("moves the earlier root test file into the dedicated workspace folder", asy
   expect(drive.fileInFolder).toBe(true);
 });
 
+test("moves the Markdown file into a chosen folder and reuses it on another device", async ({ page, browser }) => {
+  const drive: FakeDrive = { content: "# Shared paper\n\nSynced across devices.", version: 3 };
+  await installGoogleMocks(page, drive);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect Drive" }).click();
+
+  await page.getByRole("button", { name: "Choose another folder" }).click();
+  await expect.poll(() => drive.folderId).toBe("selected-folder");
+  await expect(page.locator("#drive-card-copy")).toContainText("Folder: Papers.");
+
+  const secondPage = await browser.newPage();
+  await installGoogleMocks(secondPage, drive);
+  await secondPage.goto("/");
+  await secondPage.getByRole("button", { name: "Connect Drive" }).click();
+  await expect(secondPage.getByRole("textbox", { name: "Markdown source" })).toHaveValue(drive.content);
+  await expect(secondPage.locator("#drive-card-copy")).toContainText("Folder: Papers.");
+});
+
 test("detects a remote edit while this device has offline changes", async ({ page, context }) => {
   const drive: FakeDrive = { content: "# Shared notes\n\nOriginal version.", version: 1 };
   await installGoogleMocks(page, drive);
@@ -144,6 +219,8 @@ test("detects a remote edit while this device has offline changes", async ({ pag
   await page.getByRole("button", { name: "Connect Drive" }).click();
 
   const editor = page.getByRole("textbox", { name: "Markdown source" });
+  await expect(editor).toHaveValue("# Shared notes\n\nOriginal version.");
+  await expect(page.locator("#save-label")).toHaveText("Synced with Drive");
   await context.setOffline(true);
   await editor.fill("# Shared notes\n\nLocal offline edit.");
   drive.content = "# Shared notes\n\nEdited on another device.";

@@ -7,7 +7,7 @@ An offline-first writing workspace. The first slice is intentionally small: one 
 1. Install Node.js 20 or newer.
 2. Create a Google Cloud project, enable the Google Drive API, and configure the OAuth consent screen.
 3. Create a **Web application** OAuth client. Add `http://localhost:5173` and the HTTPS origin you will use on your devices to **Authorized JavaScript origins**. Reuse this same client ID on both origins so the app can access its own Drive file from each device. For an app in Testing status, add your Google account as a test user.
-4. Copy `.env.example` to `.env.local` and put the OAuth client ID in `VITE_GOOGLE_CLIENT_ID`.
+4. Copy `.env.example` to `.env.local` and set `VITE_GOOGLE_CLIENT_ID`. To let users choose a Drive folder, also enable the Google Picker API, create an API key restricted to that API and your app's website origins, and set `VITE_GOOGLE_API_KEY` and `VITE_GOOGLE_PROJECT_NUMBER` from the same Google Cloud project.
 5. Run:
 
    ```sh
@@ -17,7 +17,7 @@ An offline-first writing workspace. The first slice is intentionally small: one 
 
 The app can be built without a real Google client ID; Drive sync stays disabled until it is configured. The Playwright tests use a mock Google OAuth response and mock Drive API so the sync flow can be checked without writing test files to a real Drive account. Run them with `npm run test:e2e`.
 
-The browser app uses Google Identity Services and the Drive API directly. It requests the `drive.file` scope and creates a `Paper Anywhere` folder containing `Paper Anywhere - Markdown Sync Test.md`. It also moves the earlier app-created root test file into that folder if one exists. No OAuth client secret belongs in this static app.
+The browser app uses Google Identity Services, Google Picker, and the Drive API directly. It requests the `drive.file` scope and creates a `Paper Anywhere` folder containing `Paper Anywhere - Markdown Sync Test.md` as its default. After connecting, users can choose another folder; the selected folder ID is saved with the app-created Drive file so other devices use the same folder automatically. No OAuth client secret belongs in this static app. See Google's [Picker web setup](https://developers.google.com/workspace/drive/picker/guides/web-picker) and [Drive API authorization scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
 
 ## Drive sync check
 
@@ -46,7 +46,7 @@ This repository includes a Pages workflow at `.github/workflows/pages.yml`.
 
 1. Create a GitHub repository and push this project to its `main` branch.
 2. In **Settings → Pages**, choose **GitHub Actions** as the build and deployment source.
-3. In **Settings → Secrets and variables → Actions → Variables**, add `VITE_GOOGLE_CLIENT_ID` with the Web client ID value. It is public browser configuration; keep `.env.local` out of Git.
+3. In **Settings → Secrets and variables → Actions → Variables**, add `VITE_GOOGLE_CLIENT_ID`. For folder selection, also add `VITE_GOOGLE_API_KEY` and `VITE_GOOGLE_PROJECT_NUMBER`. These are public browser configuration; keep `.env.local` out of Git.
 4. Push to `main` or run the workflow manually. GitHub Pages will provide a URL like `https://<owner>.github.io/<repository>/`.
 5. Add the site's origin, `https://<owner>.github.io` (without the repository path), to the OAuth client's **Authorized JavaScript origins**.
 
