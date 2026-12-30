@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-type FakeDrive = { content: string; version: number; exists?: boolean; folderExists?: boolean; fileInFolder?: boolean; folderId?: string };
+type FakeDrive = { content: string; version: number; format?: "markdown" | "latex"; exists?: boolean; folderExists?: boolean; fileInFolder?: boolean; folderId?: string; fileName?: string; mimeType?: string };
 
 async function installGoogleMocks(page: Page, drive: FakeDrive) {
   await page.addInitScript(() => {
@@ -62,16 +62,19 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       return;
     }
     const selectedFolderId = drive.folderId ?? "paper-anywhere-folder";
+    const document = drive.format === "latex"
+      ? { id: "research-paper-file", name: "Research Paper.tex", mimeType: "text/plain", property: "latex-paper-v1", mediaType: "text/plain" }
+      : { id: "markdown-test-file", name: "Paper Anywhere - Markdown Sync Test.md", mimeType: "text/markdown", property: "markdown-sync-pilot-v1", mediaType: "text/markdown" };
     const file = {
-      id: "markdown-test-file",
-      name: "Paper Anywhere - Markdown Sync Test.md",
-      mimeType: "text/markdown",
+      id: document.id,
+      name: document.name,
+      mimeType: document.mimeType,
       version: String(drive.version),
       modifiedTime: "2026-12-30T00:00:00Z",
-      webViewLink: "https://drive.google.test/file/d/markdown-test-file",
+      webViewLink: `https://drive.google.test/file/d/${document.id}`,
       parents: drive.fileInFolder === false ? ["root"] : [selectedFolderId],
       appProperties: {
-        paperAnywhereWorkspace: "markdown-sync-pilot-v1",
+        paperAnywhereWorkspace: document.property,
         ...(drive.fileInFolder === false ? {} : { paperAnywhereFolderId: selectedFolderId }),
       },
     };
@@ -114,7 +117,7 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       }
       const body = request.postData() ?? "";
       const boundary = request.headers()["content-type"]?.match(/boundary=([^;]+)/)?.[1] ?? "";
-      const mediaMarker = "Content-Type: text/markdown; charset=UTF-8\r\n\r\n";
+      const mediaMarker = `Content-Type: ${document.mediaType}; charset=UTF-8\r\n\r\n`;
       const contentStart = body.indexOf(mediaMarker) + mediaMarker.length;
       const contentEnd = body.lastIndexOf(`\r\n--${boundary}--`);
       drive.content = body.slice(contentStart, contentEnd);
@@ -122,10 +125,12 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       drive.exists = true;
       drive.fileInFolder = true;
       drive.folderId = "paper-anywhere-folder";
+      drive.fileName = document.name;
+      drive.mimeType = document.mimeType;
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ...file, version: String(drive.version) }) });
       return;
     }
-    if (path === "/files/markdown-test-file" && request.method() === "PATCH" && request.headers()["content-type"]?.startsWith("application/json")) {
+    if (path === `/files/${document.id}` && request.method() === "PATCH" && request.headers()["content-type"]?.startsWith("application/json")) {
       const metadata = JSON.parse(request.postData() ?? "{}") as { appProperties?: { paperAnywhereFolderId?: string } };
       drive.folderId = url.searchParams.get("addParents") ?? metadata.appProperties?.paperAnywhereFolderId ?? drive.folderId ?? "paper-anywhere-folder";
       drive.fileInFolder = true;
@@ -139,15 +144,15 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(updatedFile) });
       return;
     }
-    if (path === "/files/markdown-test-file" && url.searchParams.get("alt") === "media") {
-      await route.fulfill({ status: 200, headers: cors, contentType: "text/markdown; charset=utf-8", body: drive.content });
+    if (path === `/files/${document.id}` && url.searchParams.get("alt") === "media") {
+      await route.fulfill({ status: 200, headers: cors, contentType: `${document.mediaType}; charset=utf-8`, body: drive.content });
       return;
     }
-    if (path === "/files/markdown-test-file" && request.method() === "GET") {
+    if (path === `/files/${document.id}` && request.method() === "GET") {
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(file) });
       return;
     }
-    if (path === "/files/markdown-test-file" && request.method() === "PATCH") {
+    if (path === `/files/${document.id}` && request.method() === "PATCH") {
       drive.content = request.postData() ?? "";
       drive.version += 1;
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ...file, version: String(drive.version) }) });
@@ -180,6 +185,24 @@ test("creates the first Markdown file in Drive when the workspace is empty", asy
 
   await expect.poll(() => drive.exists).toBe(true);
   await expect.poll(() => drive.content).toContain("# Research notes");
+  await expect(page.locator("#save-label")).toHaveText("Synced with Drive");
+});
+
+test("creates and syncs the LaTeX source as a separate Drive file", async ({ page }) => {
+  const drive: FakeDrive = { content: "", version: 0, format: "latex", exists: false, folderExists: false };
+  await installGoogleMocks(page, drive);
+  await page.goto("/");
+  await page.getByRole("button", { name: /Research paper/ }).click();
+  await page.getByRole("button", { name: "Connect Drive" }).click();
+
+  const editor = page.getByRole("textbox", { name: "LaTeX source" });
+  await expect(editor).toHaveValue(/\\documentclass\[conference\]\{IEEEtran\}/);
+  await expect.poll(() => drive.fileName).toBe("Research Paper.tex");
+  expect(drive.mimeType).toBe("text/plain");
+  await expect.poll(() => drive.content).toContain("\\bibliography{references}");
+
+  await editor.fill(`${await editor.inputValue()}\n% Shared paper draft`);
+  await expect.poll(() => drive.content).toContain("% Shared paper draft");
   await expect(page.locator("#save-label")).toHaveText("Synced with Drive");
 });
 

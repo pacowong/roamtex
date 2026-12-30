@@ -11,6 +11,7 @@
     "test:pwa": "npm run build && playwright test --config playwright.pwa.config.ts"
   },
   "dependencies": {
+    "@siglum/engine": "^0.2.2",
     "dompurify": "^3.2.6",
     "marked": "^15.0.12"
   },

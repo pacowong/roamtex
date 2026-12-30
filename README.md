@@ -1,6 +1,6 @@
 # Paper Anywhere
 
-An offline-first writing workspace. The first slice is intentionally small: one Markdown document stored in Google Drive and cached locally. It exercises the cross-device sync path before the LaTeX compiler and multi-file project model are added.
+An offline-first writing workspace for research papers. It includes a local LaTeX editor with IEEE and ACM conference templates, PDF compilation in the browser, BibTeX, and Google Drive sync. A separate Markdown document remains available for checking the Drive sync flow.
 
 ## Run locally
 
@@ -19,6 +19,14 @@ The app can be built without a real Google client ID; Drive sync stays disabled 
 
 The browser app uses Google Identity Services, Google Picker, and the Drive API directly. It requests the `drive.file` scope and creates a `Paper Anywhere` folder containing `Paper Anywhere - Markdown Sync Test.md` as its default. After connecting, users can choose another folder; the selected folder ID is saved with the app-created Drive file so other devices use the same folder automatically. No OAuth client secret belongs in this static app. See Google's [Picker web setup](https://developers.google.com/workspace/drive/picker/guides/web-picker) and [Drive API authorization scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
 
+## LaTeX workspace
+
+Choose **Research paper** in the sidebar to edit a `.tex` draft locally. The template picker includes IEEE conference (`IEEEtran`) and ACM conference (`acmart`) starters. **Compile PDF** runs pdfLaTeX and BibTeX in the browser using the [Siglum WebAssembly engine](https://github.com/SiglumProject/siglum); the PDF can be previewed and downloaded. Connect Drive while the LaTeX document is active to create and sync its own `Research Paper.tex` file.
+
+The starters include a `references.bib` block at the top of the `.tex` file. Copy a BibTeX citation from Google Scholar and paste it into that block, replacing or adding to the sample entry. The compiler makes that bibliography available to BibTeX. This first version supports the standard BibTeX workflow; multi-file projects and Biber are later steps.
+
+The first compile on each device needs an internet connection to download the engine and any required TeX packages. The engine and packages are cached in that browser for later offline compiles. A package used for the first time must be downloaded while online, and each device builds its own cache.
+
 ## Drive sync check
 
 1. Open the local app online and connect the first browser/device to Drive.
@@ -28,7 +36,7 @@ The browser app uses Google Identity Services, Google Picker, and the Drive API 
 5. To check offline behavior, take one connected device offline, edit the document, then reconnect it. The edit should sync after reconnection.
 6. To check conflict handling, make different edits on two devices before either one syncs. The app should offer the Drive copy or the local copy and preserve local edits until you choose.
 
-Each device must connect and load the workspace once while online before it can edit that workspace offline. The app shell and local Markdown draft are cached by the PWA; Google authorization and Drive sync require a network connection.
+Each device must connect and load the workspace once while online before it can edit that workspace offline. The app shell and local drafts are cached by the PWA; Google authorization and Drive sync require a network connection. For LaTeX, compile the document and use its packages online once on each device before relying on offline compilation.
 
 ## Test from another computer on your LAN
 
@@ -54,6 +62,6 @@ GitHub Pages is available for public repositories on GitHub Free; private-reposi
 
 ## Next steps
 
-- Support multiple Drive-backed projects and files.
-- Add IEEEtran and acmart templates plus BibTeX and Google Scholar BibTeX import.
-- Add a local WebAssembly LaTeX engine and offline package bundle.
+- Support multi-file LaTeX projects with figures and separate bibliography files.
+- Add Biber and BibLaTeX support.
+- Improve offline package preparation and show which required packages are available locally.

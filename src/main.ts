@@ -1,5 +1,8 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
+import { detectEngine, SiglumCompiler, resolveRuntime } from "@siglum/engine";
+import type { CompileResult } from "@siglum/engine/compiler";
+import workerUrl from "@siglum/engine/worker?url";
 import "./styles.css";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() ?? "";
@@ -10,10 +13,10 @@ const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 const APP_FOLDER_NAME = "Paper Anywhere";
 const APP_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
 const APP_FOLDER_PROPERTY_VALUE = "workspace-folder-v1";
-const APP_FILE_NAME = "Paper Anywhere - Markdown Sync Test.md";
 const APP_PROPERTY_KEY = "paperAnywhereWorkspace";
-const APP_PROPERTY_VALUE = "markdown-sync-pilot-v1";
 const APP_FOLDER_ID_PROPERTY = "paperAnywhereFolderId";
+const MARKDOWN_PROPERTY_VALUE = "markdown-sync-pilot-v1";
+const LATEX_PROPERTY_VALUE = "latex-paper-v1";
 const DEFAULT_CONTENT = `# Research notes
 
 This is the first Paper Anywhere sync test. Edit this Markdown file on one device, then open the same workspace on another device to check Drive sync.
@@ -25,17 +28,139 @@ This is the first Paper Anywhere sync test. Edit this Markdown file on one devic
 
 ## References
 
-Add links or notes here. LaTeX and a BibTeX file will come next.
+Add links or notes here. Use the Research paper file in the sidebar for LaTeX.
 `;
 
+const IEEE_TEMPLATE = String.raw`\begin{filecontents*}{references.bib}
+% Paste BibTeX entries copied from Google Scholar into this file.
+@inproceedings{sample2024,
+  author    = {Sample, Alex and Researcher, Riley},
+  title     = {A Sample Research Paper},
+  booktitle = {Proceedings of the Sample Conference},
+  publisher = {Sample Publisher},
+  address   = {Sample City},
+  year      = {2024},
+  pages     = {1--8}
+}
+\end{filecontents*}
+
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+
+\title{A Sample Research Paper}
+\author{\IEEEauthorblockN{Alex Sample}
+\IEEEauthorblockA{Example University\\
+Email: alex@example.edu}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Replace this text with a short summary of your research question, method, and findings.
+\end{abstract}
+
+\section{Introduction}
+Start writing here. This template uses IEEE conference formatting and BibTeX.
+For example, cite a reference with \verb|\cite{sample2024}| \cite{sample2024}.
+
+\section{Method}
+Describe your method here. Inline math: $E = mc^2$.
+
+\section{Conclusion}
+Summarize the paper's contributions and limitations.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}
+`;
+
+const ACM_TEMPLATE = String.raw`\begin{filecontents*}{references.bib}
+% Paste BibTeX entries copied from Google Scholar into this file.
+@inproceedings{sample2024,
+  author    = {Sample, Alex and Researcher, Riley},
+  title     = {A Sample Research Paper},
+  booktitle = {Proceedings of the Sample Conference},
+  publisher = {Sample Publisher},
+  address   = {Sample City},
+  year      = {2024},
+  pages     = {1--8}
+}
+\end{filecontents*}
+
+\documentclass[sigconf,review,anonymous]{acmart}
+
+\begin{document}
+\title{A Sample Research Paper}
+
+\begin{abstract}
+Replace this text with a short summary of your research question, method, and findings.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+Start writing here. This template uses the ACM conference format and BibTeX.
+For example, cite a reference with \verb|\cite{sample2024}| \cite{sample2024}.
+
+\section{Method}
+Describe your method here. Inline math: $E = mc^2$.
+
+\section{Conclusion}
+Summarize the paper's contributions and limitations.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+\end{document}
+`;
+
+type DocumentDefinition = {
+  key: "markdown-sync-test" | "research-paper";
+  title: string;
+  fileName: string;
+  mimeType: string;
+  propertyValue: string;
+  format: "markdown" | "latex";
+  defaultContent: string;
+};
+
+const DOCUMENTS: Record<DocumentDefinition["key"], DocumentDefinition> = {
+  "markdown-sync-test": {
+    key: "markdown-sync-test",
+    title: "Markdown sync test",
+    fileName: "Paper Anywhere - Markdown Sync Test.md",
+    mimeType: "text/markdown",
+    propertyValue: MARKDOWN_PROPERTY_VALUE,
+    format: "markdown",
+    defaultContent: DEFAULT_CONTENT,
+  },
+  "research-paper": {
+    key: "research-paper",
+    title: "Research paper",
+    fileName: "Research Paper.tex",
+    mimeType: "text/plain",
+    propertyValue: LATEX_PROPERTY_VALUE,
+    format: "latex",
+    defaultContent: IEEE_TEMPLATE,
+  },
+};
+
+type LatexTemplateId = "ieee" | "acm";
+
+const LATEX_TEMPLATES: Record<LatexTemplateId, { label: string; content: string }> = {
+  ieee: { label: "IEEE Conference", content: IEEE_TEMPLATE },
+  acm: { label: "ACM Conference", content: ACM_TEMPLATE },
+};
+
 type StoredDraft = {
-  key: "markdown-sync-test";
+  key: DocumentDefinition["key"];
   content: string;
   baselineContent: string;
   fileId: string | null;
   version: string | null;
   folderId?: string | null;
   folderName?: string | null;
+  templateId?: LatexTemplateId;
   updatedAt: number;
 };
 
@@ -63,7 +188,7 @@ app.innerHTML = `
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 4h10l6 6v18H8z"/><path d="M18 4v7h6M12 16h8M12 20h8M12 24h5"/></svg></span>
         <span class="brand-name">paper anywhere</span>
       </a>
-      <div class="topbar-center"><span class="breadcrumb-muted">Workspace</span><span class="crumb-slash">/</span><span>Markdown sync test</span></div>
+      <div class="topbar-center"><span class="breadcrumb-muted">Workspace</span><span class="crumb-slash">/</span><span id="breadcrumb-document-title">Markdown sync test</span></div>
       <div class="topbar-right">
         <span class="network-indicator"><i class="network-dot"></i><span id="network-label">Online</span></span>
         <button class="avatar-button" id="account-button" type="button" title="Google Drive connection">G</button>
@@ -75,8 +200,9 @@ app.innerHTML = `
         <div class="sidebar-heading">YOUR WORKSPACE <button class="icon-button subtle" aria-label="More workspace options" title="More options" type="button"><svg viewBox="0 0 20 20"><circle cx="4" cy="10" r="1.4"/><circle cx="10" cy="10" r="1.4"/><circle cx="16" cy="10" r="1.4"/></svg></button></div>
         <button class="workspace-switcher" type="button"><span class="workspace-avatar">P</span><span class="workspace-name-wrap"><strong>Personal workspace</strong><small>Private to you</small></span><svg class="chevron" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button>
         <div class="nav-section-label">FILES</div>
-        <button class="file-nav active" type="button"><span class="file-type-icon markdown-icon">M↓</span><span>Markdown sync test</span><span class="file-nav-dot"></span></button>
-        <button class="new-file-button" type="button" disabled title="More document types are coming after the Drive sync pilot"><span>＋</span> New document <span class="soon-label">SOON</span></button>
+        <button class="file-nav active" id="markdown-nav" type="button"><span class="file-type-icon markdown-icon">M↓</span><span>Markdown sync test</span><span class="file-nav-dot"></span></button>
+        <button class="file-nav" id="latex-nav" type="button"><span class="file-type-icon latex-icon">T<sub>E</sub>X</span><span>Research paper</span><span class="file-nav-dot"></span></button>
+        <button class="new-file-button" type="button" disabled title="More document types are coming soon"><span>＋</span> New document <span class="soon-label">SOON</span></button>
         <div class="sidebar-spacer"></div>
 
         <section class="drive-card" aria-labelledby="drive-card-title">
@@ -95,13 +221,16 @@ app.innerHTML = `
       <main class="main-panel">
         <div class="document-heading">
           <div class="document-title-group">
-            <div class="eyebrow">FIRST STEP · DRIVE SYNC</div>
-            <h1>Markdown sync test</h1>
-            <div class="document-meta"><span class="markdown-label"><span class="markdown-glyph">M↓</span> Markdown</span><span class="meta-separator">·</span><span id="save-label">Local draft</span></div>
+            <div class="eyebrow" id="document-eyebrow">FIRST STEP · DRIVE SYNC</div>
+            <h1 id="document-title">Markdown sync test</h1>
+            <div class="document-meta"><span class="markdown-label" id="document-format"><span class="markdown-glyph">M↓</span> Markdown</span><span class="meta-separator">·</span><span id="save-label">Local draft</span></div>
           </div>
           <div class="document-actions">
+            <label class="template-control hidden" id="template-control"><span>Template</span><select id="template-select" aria-label="LaTeX template"><option value="ieee">IEEE Conference</option><option value="acm">ACM Conference</option></select></label>
+            <button class="button button-dark hidden" id="compile-button" type="button"><svg viewBox="0 0 20 20"><path d="M5 3.5h6l4 4V17H5z"/><path d="M11 3.5V8h4m-7 4h4m-4 2.5h4"/></svg><span>Compile PDF</span></button>
             <button class="button button-outline" id="sync-button" type="button" disabled><svg viewBox="0 0 20 20"><path d="M16 8a6 6 0 0 0-10.9-2L3 8m0-4v4h4M4 12a6 6 0 0 0 10.9 2L17 12m0 4v-4h-4"/></svg><span id="sync-button-label">Sync now</span></button>
-            <button class="button button-accent" id="download-button" type="button"><svg viewBox="0 0 20 20"><path d="M10 3v9m0 0 3-3m-3 3L7 9M4 14v2h12v-2"/></svg><span>Download .md</span></button>
+            <button class="button button-outline hidden" id="download-pdf-button" type="button"><svg viewBox="0 0 20 20"><path d="M10 3v9m0 0 3-3m-3 3L7 9M4 14v2h12v-2"/></svg><span>Download PDF</span></button>
+            <button class="button button-accent" id="download-button" type="button"><svg viewBox="0 0 20 20"><path d="M10 3v9m0 0 3-3m-3 3L7 9M4 14v2h12v-2"/></svg><span id="download-label">Download .md</span></button>
           </div>
         </div>
 
@@ -116,22 +245,23 @@ app.innerHTML = `
           <div class="alert-actions"><button class="button button-small button-outline" id="use-drive-button" type="button">Use Drive version</button><button class="button button-small button-dark" id="keep-local-button" type="button">Keep my edits</button></div>
         </div>
 
-        <section class="editor-card" aria-label="Markdown editor">
+        <section class="editor-card" id="editor-card" aria-label="Markdown editor">
           <div class="editor-topline">
             <div class="editor-tabs" role="tablist" aria-label="Document view">
               <button class="editor-tab selected" id="write-tab" type="button" role="tab" aria-selected="true"><svg viewBox="0 0 18 18"><path d="m12.5 3.5 2 2m-9 9 2.5-.5 7-7a1.4 1.4 0 0 0-2-2l-7 7zM4 15h10"/></svg>Write</button>
               <button class="editor-tab" id="preview-tab" type="button" role="tab" aria-selected="false"><svg viewBox="0 0 18 18"><path d="M2 9s2.5-4 7-4 7 4 7 4-2.5 4-7 4-7-4-7-4Z"/><circle cx="9" cy="9" r="1.8"/></svg>Preview</button>
             </div>
-            <div class="editor-tools"><span class="keyboard-hint">MARKDOWN</span><button id="copy-markdown-button" class="icon-button" type="button" aria-label="Copy Markdown" title="Copy document"><svg viewBox="0 0 20 20"><rect x="7" y="6" width="9" height="11" rx="1.5"/><path d="M12 4V3H4v10h1"/></svg></button></div>
+            <div class="editor-tools"><span class="compile-status hidden" id="compile-status" role="status"></span><span class="keyboard-hint" id="editor-kind">MARKDOWN</span><button id="copy-markdown-button" class="icon-button" type="button" aria-label="Copy source" title="Copy source"><svg viewBox="0 0 20 20"><rect x="7" y="6" width="9" height="11" rx="1.5"/><path d="M12 4V3H4v10h1"/></svg></button></div>
           </div>
           <div class="editor-body">
             <textarea id="editor" spellcheck="true" aria-label="Markdown source" autocapitalize="sentences"></textarea>
             <article class="markdown-preview hidden" id="preview" aria-label="Markdown preview"></article>
+            <iframe class="pdf-preview hidden" id="pdf-preview" title="Compiled LaTeX PDF"></iframe>
           </div>
           <div class="editor-footer"><div class="editor-footer-left"><span class="sync-indicator"><i id="sync-dot" class="sync-dot local"></i><span id="sync-status">Saved on this device</span></span><span class="footer-separator">·</span><span id="network-status-small">Ready to write offline</span></div><div class="editor-footer-right"><span id="word-count">0 words</span><span class="footer-separator">·</span><span id="char-count">0 characters</span></div></div>
         </section>
 
-        <div class="below-editor"><span class="tip-icon"><svg viewBox="0 0 20 20"><path d="M10 2.5a5.3 5.3 0 0 0-3.2 9.5c.7.5 1.2 1.4 1.2 2.3h4c0-.9.5-1.8 1.2-2.3A5.3 5.3 0 0 0 10 2.5Z"/><path d="M8.2 17h3.6M8.5 14.3h3"/></svg></span><p><strong>Start with one Markdown file.</strong> Once Drive sync is solid, this workspace will grow into a full LaTeX paper editor.</p><button class="learn-link" id="offline-help-button" type="button">How offline sync works <span>↗</span></button></div>
+        <div class="below-editor"><span class="tip-icon"><svg viewBox="0 0 20 20"><path d="M10 2.5a5.3 5.3 0 0 0-3.2 9.5c.7.5 1.2 1.4 1.2 2.3h4c0-.9.5-1.8 1.2-2.3A5.3 5.3 0 0 0 10 2.5Z"/><path d="M8.2 17h3.6M8.5 14.3h3"/></svg></span><p id="workspace-tip"><strong>Write anywhere.</strong> Documents save locally and sync with Google Drive when connected.</p><button class="learn-link" id="offline-help-button" type="button">How offline sync works <span>↗</span></button></div>
       </main>
     </div>
     <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
@@ -140,10 +270,15 @@ app.innerHTML = `
 
 const editor = document.querySelector<HTMLTextAreaElement>("#editor")!;
 const preview = document.querySelector<HTMLElement>("#preview")!;
+const pdfPreview = document.querySelector<HTMLIFrameElement>("#pdf-preview")!;
 const writeTab = document.querySelector<HTMLButtonElement>("#write-tab")!;
 const previewTab = document.querySelector<HTMLButtonElement>("#preview-tab")!;
 const connectButton = document.querySelector<HTMLButtonElement>("#connect-button")!;
 const syncButton = document.querySelector<HTMLButtonElement>("#sync-button")!;
+const compileButton = document.querySelector<HTMLButtonElement>("#compile-button")!;
+const templateControl = document.querySelector<HTMLElement>("#template-control")!;
+const templateSelect = document.querySelector<HTMLSelectElement>("#template-select")!;
+const downloadPdfButton = document.querySelector<HTMLButtonElement>("#download-pdf-button")!;
 const saveLabel = document.querySelector<HTMLElement>("#save-label")!;
 const syncStatus = document.querySelector<HTMLElement>("#sync-status")!;
 const syncDot = document.querySelector<HTMLElement>("#sync-dot")!;
@@ -152,16 +287,8 @@ const syncAlert = document.querySelector<HTMLElement>("#sync-alert")!;
 const toast = document.querySelector<HTMLElement>("#toast")!;
 
 let accessToken: string | null = null;
-let currentDraft: StoredDraft = {
-  key: "markdown-sync-test",
-  content: DEFAULT_CONTENT,
-  baselineContent: DEFAULT_CONTENT,
-  fileId: null,
-  version: null,
-  folderId: null,
-  folderName: null,
-  updatedAt: Date.now(),
-};
+let activeDocument = DOCUMENTS["markdown-sync-test"];
+let currentDraft: StoredDraft = createDraft(activeDocument);
 let pendingConflict: PendingConflict | null = null;
 let saveTimer: number | undefined;
 let remoteCheckTimer: number | undefined;
@@ -170,9 +297,69 @@ let isPreview = false;
 let toastTimer: number | undefined;
 let databasePromise: Promise<IDBDatabase> | null = null;
 let pickerLibraryPromise: Promise<void> | null = null;
+let workspaceFolder: DriveFile | null = null;
+let compiler: SiglumCompiler | null = null;
+let compilerPromise: Promise<SiglumCompiler> | null = null;
+let compilerMessages: string[] = [];
+let currentPdfUrl: string | null = null;
+let latestCompileId = 0;
+let isLatexCompiling = false;
 
 const chooseFolderButton = document.querySelector<HTMLButtonElement>("#choose-folder-button")!;
 const folderPickerNote = document.querySelector<HTMLElement>("#folder-picker-note")!;
+
+function createDraft(document: DocumentDefinition): StoredDraft {
+  return {
+    key: document.key,
+    content: document.defaultContent,
+    baselineContent: document.defaultContent,
+    fileId: null,
+    version: null,
+    folderId: null,
+    folderName: null,
+    templateId: document.format === "latex" ? "ieee" : undefined,
+    updatedAt: Date.now(),
+  };
+}
+
+function updateActiveDocumentUI() {
+  const isLatex = activeDocument.format === "latex";
+  document.querySelector("#breadcrumb-document-title")!.textContent = activeDocument.title;
+  document.querySelector("#document-title")!.textContent = activeDocument.title;
+  document.querySelector("#document-eyebrow")!.textContent = isLatex ? "OFFLINE LATEX WORKSPACE" : "FIRST STEP · DRIVE SYNC";
+  document.querySelector("#document-format")!.textContent = isLatex ? "LaTeX source" : "Markdown";
+  document.querySelector("#editor-kind")!.textContent = isLatex ? "LATEX" : "MARKDOWN";
+  editor.setAttribute("aria-label", `${isLatex ? "LaTeX" : "Markdown"} source`);
+  document.querySelector("#editor-card")!.setAttribute("aria-label", `${isLatex ? "LaTeX" : "Markdown"} editor`);
+  document.querySelector("#download-label")!.textContent = `Download ${isLatex ? ".tex" : ".md"}`;
+  document.querySelector("#copy-markdown-button")!.setAttribute("aria-label", `Copy ${isLatex ? "LaTeX" : "Markdown"} source`);
+  document.querySelector("#copy-markdown-button")!.setAttribute("title", `Copy ${isLatex ? "LaTeX" : "Markdown"} source`);
+  document.querySelector("#workspace-tip")!.innerHTML = isLatex
+    ? "<strong>Write and compile locally.</strong> First compile downloads the TeX engine and packages. Paste Google Scholar BibTeX into the <code>references.bib</code> block; cached projects can compile offline."
+    : "<strong>Write anywhere.</strong> Documents save locally and sync with Google Drive when connected.";
+  document.querySelector("#markdown-nav")!.classList.toggle("active", !isLatex);
+  document.querySelector("#latex-nav")!.classList.toggle("active", isLatex);
+  templateControl.classList.toggle("hidden", !isLatex);
+  compileButton.classList.toggle("hidden", !isLatex);
+  downloadPdfButton.classList.toggle("hidden", !isLatex || !currentPdfUrl);
+  templateSelect.value = currentDraft.templateId ?? "ieee";
+  preview.classList.toggle("hidden", !isPreview || isLatex);
+  pdfPreview.classList.toggle("hidden", !isPreview || !isLatex || !currentPdfUrl);
+  if (isPreview && !isLatex) void renderPreview();
+  if (isLatex && isPreview && !currentPdfUrl) {
+    preview.textContent = "Compile this document to see the PDF preview.";
+    preview.classList.remove("hidden");
+  }
+  updateSyncButton();
+  updateDriveCard();
+}
+
+function updateSyncButton() {
+  syncButton.disabled = isBusy || !navigator.onLine;
+  document.querySelector("#sync-button-label")!.textContent = !accessToken
+    ? "Sync now"
+    : currentDraft.fileId ? "Sync now" : "Save to Drive";
+}
 
 function setSyncStatus(message: string, mode: "local" | "syncing" | "synced" | "error" = "local") {
   syncStatus.textContent = message;
@@ -190,11 +377,11 @@ function showToast(message: string) {
 function setBusy(busy: boolean) {
   isBusy = busy;
   connectButton.disabled = busy || !CLIENT_ID;
-  syncButton.disabled = busy || !accessToken || !currentDraft.fileId || !navigator.onLine;
+  syncButton.disabled = busy || !navigator.onLine;
   chooseFolderButton.disabled = busy || !PICKER_CONFIGURED;
   const buttonLabel = document.querySelector<HTMLSpanElement>("#connect-button-label");
   if (buttonLabel) buttonLabel.textContent = busy ? "Connecting…" : accessToken ? "Drive connected" : "Connect Drive";
-  document.querySelector("#sync-button-label")!.textContent = busy ? "Syncing…" : "Sync now";
+  document.querySelector("#sync-button-label")!.textContent = busy ? "Syncing…" : accessToken && !currentDraft.fileId ? "Save to Drive" : "Sync now";
 }
 
 function updateDriveCard() {
@@ -202,7 +389,7 @@ function updateDriveCard() {
   document.querySelector("#drive-state-pill")!.textContent = connected ? "Connected" : "Not connected";
   document.querySelector("#drive-state-pill")!.className = `state-pill ${connected ? "connected" : "disconnected"}`;
   document.querySelector("#drive-card-copy")!.textContent = connected
-    ? `This file syncs with your Google Drive. Folder: ${currentDraft.folderName ?? APP_FOLDER_NAME}.`
+    ? `This file syncs with your Google Drive. Folder: ${currentDraft.folderName ?? workspaceFolder?.name ?? APP_FOLDER_NAME}.`
     : "Connect to sync this file between your devices.";
   chooseFolderButton.classList.toggle("hidden", !connected);
   chooseFolderButton.disabled = !PICKER_CONFIGURED || isBusy;
@@ -223,11 +410,23 @@ function activateTab(mode: "write" | "preview") {
   writeTab.setAttribute("aria-selected", String(!isPreview));
   previewTab.setAttribute("aria-selected", String(isPreview));
   editor.classList.toggle("hidden", isPreview);
-  preview.classList.toggle("hidden", !isPreview);
-  if (isPreview) renderPreview();
+  if (activeDocument.format === "latex") {
+    const hasPdf = Boolean(currentPdfUrl);
+    preview.classList.toggle("hidden", !isPreview || hasPdf);
+    pdfPreview.classList.toggle("hidden", !isPreview || !hasPdf);
+    if (isPreview && !hasPdf) {
+      if (!(preview.textContent ?? "").trim()) preview.textContent = "Compile this document to see the PDF preview.";
+      preview.classList.remove("hidden");
+    }
+  } else {
+    preview.classList.toggle("hidden", !isPreview);
+    pdfPreview.classList.add("hidden");
+    if (isPreview) void renderPreview();
+  }
 }
 
 async function renderPreview() {
+  if (activeDocument.format !== "markdown") return;
   const html = await marked.parse(editor.value, { gfm: true, breaks: false });
   preview.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
 }
@@ -245,10 +444,10 @@ function openDatabase(): Promise<IDBDatabase> {
   return databasePromise;
 }
 
-async function readDraft(): Promise<StoredDraft | null> {
+async function readDraft(key: DocumentDefinition["key"] = activeDocument.key): Promise<StoredDraft | null> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
-    const request = db.transaction("drafts", "readonly").objectStore("drafts").get("markdown-sync-test");
+    const request = db.transaction("drafts", "readonly").objectStore("drafts").get(key);
     request.onsuccess = () => resolve((request.result as StoredDraft | undefined) ?? null);
     request.onerror = () => reject(request.error ?? new Error("Could not read the local draft."));
   });
@@ -370,8 +569,8 @@ async function ensureWorkspaceFolder(): Promise<DriveFile> {
   return found ?? createWorkspaceFolder();
 }
 
-async function findPreviousTestFile(): Promise<DriveFile | null> {
-  const query = `name='${APP_FILE_NAME}' and mimeType='text/markdown' and appProperties has { key='${APP_PROPERTY_KEY}' and value='${APP_PROPERTY_VALUE}' } and trashed=false`;
+async function findActiveDriveFile(): Promise<DriveFile | null> {
+  const query = `name='${activeDocument.fileName}' and mimeType='${activeDocument.mimeType}' and appProperties has { key='${APP_PROPERTY_KEY}' and value='${activeDocument.propertyValue}' } and trashed=false`;
   const params = new URLSearchParams({
     q: query,
     pageSize: "10",
@@ -421,27 +620,27 @@ async function readFileContent(fileId: string): Promise<string> {
   return response.text();
 }
 
-function multipartBody(metadata: Record<string, unknown>, content: string) {
+function multipartBody(metadata: Record<string, unknown>, content: string, contentMimeType: string) {
   const boundary = `paper_anywhere_${crypto.randomUUID().replaceAll("-", "")}`;
   const body = [
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n`,
-    `--${boundary}\r\nContent-Type: text/markdown; charset=UTF-8\r\n\r\n${content}\r\n`,
+    `--${boundary}\r\nContent-Type: ${contentMimeType}; charset=UTF-8\r\n\r\n${content}\r\n`,
     `--${boundary}--`,
   ].join("");
   return { boundary, body };
 }
 
-async function createTestFile(content: string, folder: DriveFile): Promise<DriveFile> {
+async function createDriveDocument(content: string, folder: DriveFile): Promise<DriveFile> {
   const { boundary, body } = multipartBody({
-    name: APP_FILE_NAME,
-    mimeType: "text/markdown",
+    name: activeDocument.fileName,
+    mimeType: activeDocument.mimeType,
     parents: [folder.id],
-    description: "Markdown sync test file created by Paper Anywhere.",
+    description: `${activeDocument.title} created by Paper Anywhere.`,
     appProperties: {
-      [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
+      [APP_PROPERTY_KEY]: activeDocument.propertyValue,
       [APP_FOLDER_ID_PROPERTY]: folder.id,
     },
-  }, content);
+  }, content, activeDocument.mimeType);
   return driveUploadRequest<DriveFile>("/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,version,webViewLink", {
     method: "POST",
     headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
@@ -511,6 +710,7 @@ async function chooseDriveFolder(): Promise<void> {
             const folder = { id: selected.id, name: selected.name, mimeType: APP_FOLDER_MIME_TYPE };
             const file = await getFile(currentDraft.fileId!);
             const movedFile = await assignFileToFolder(file, folder);
+            workspaceFolder = folder;
             currentDraft.folderId = folder.id;
             currentDraft.folderName = folder.name;
             currentDraft.version = movedFile.version ?? currentDraft.version;
@@ -523,7 +723,7 @@ async function chooseDriveFolder(): Promise<void> {
           } finally {
             setBusy(false);
             updateDriveCard();
-            syncButton.disabled = !accessToken || !currentDraft.fileId || !navigator.onLine;
+            updateSyncButton();
           }
         })();
       })
@@ -538,7 +738,7 @@ async function chooseDriveFolder(): Promise<void> {
 async function updateTestFile(fileId: string, content: string): Promise<DriveFile> {
   await driveUploadRequest<DriveFile>(`/files/${encodeURIComponent(fileId)}?uploadType=media`, {
     method: "PATCH",
-    headers: { "Content-Type": "text/markdown; charset=UTF-8" },
+    headers: { "Content-Type": `${activeDocument.mimeType}; charset=UTF-8` },
     body: content,
   });
   return getFile(fileId);
@@ -549,12 +749,12 @@ async function connectAndLoad() {
   setBusy(true);
   setSyncStatus("Connecting to Google Drive…", "syncing");
   try {
-    accessToken = await requestAccessToken();
+    if (!accessToken) accessToken = await requestAccessToken();
     await initializeDriveFile();
     updateDriveCard();
     connectButton.classList.add("connected-button");
     connectButton.innerHTML = `<span class="button-icon"><svg viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg></span><span id="connect-button-label">Drive connected</span>`;
-    syncButton.disabled = !navigator.onLine;
+    updateSyncButton();
     startRemoteChecks();
     showToast("Drive connected. This file will sync across your devices.");
   } catch (error) {
@@ -564,7 +764,7 @@ async function connectAndLoad() {
   } finally {
     setBusy(false);
     updateDriveCard();
-    syncButton.disabled = !accessToken || !currentDraft.fileId || !navigator.onLine;
+    updateSyncButton();
     if (accessToken && currentDraft.fileId && isLocallyDirty() && !pendingConflict && navigator.onLine) {
       void syncDocument();
     }
@@ -573,7 +773,7 @@ async function connectAndLoad() {
 
 async function initializeDriveFile() {
   const stored = await readDraft();
-  let file = stored?.fileId ? await getFile(stored.fileId) : await findPreviousTestFile();
+  let file = stored?.fileId ? await getFile(stored.fileId) : await findActiveDriveFile();
   let folder: DriveFile;
   if (file) {
     const savedFolderId = file.appProperties?.[APP_FOLDER_ID_PROPERTY];
@@ -585,8 +785,9 @@ async function initializeDriveFile() {
       file = await assignFileToFolder(file, folder);
     }
   } else {
-    folder = stored?.folderId ? await getFolder(stored.folderId) : await ensureWorkspaceFolder();
+    folder = stored?.folderId ? await getFolder(stored.folderId) : workspaceFolder ?? await ensureWorkspaceFolder();
   }
+  workspaceFolder = folder;
   currentDraft.folderId = folder.id;
   currentDraft.folderName = folder.name;
   if (stored) {
@@ -595,7 +796,7 @@ async function initializeDriveFile() {
   }
 
   if (!file) {
-    const created = await createTestFile(currentDraft.content, folder);
+    const created = await createDriveDocument(currentDraft.content, folder);
     currentDraft.fileId = created.id;
     currentDraft.version = created.version ?? null;
     currentDraft.baselineContent = currentDraft.content;
@@ -634,6 +835,182 @@ async function initializeDriveFile() {
   updateDriveCard();
 }
 
+async function switchDocument(key: DocumentDefinition["key"]) {
+  if (activeDocument.key === key) return;
+  if (isBusy || isLatexCompiling) {
+    showToast(isLatexCompiling
+      ? "Wait for the LaTeX compile to finish, then switch documents."
+      : "Wait for the current Drive operation to finish, then switch documents.");
+    return;
+  }
+  await persistDraft();
+  activeDocument = DOCUMENTS[key];
+  currentDraft = await readDraft(key) ?? createDraft(activeDocument);
+  pendingConflict = null;
+  syncAlert.classList.add("hidden");
+  latestCompileId += 1;
+  isPreview = false;
+  editor.value = currentDraft.content;
+  editor.classList.remove("hidden");
+  previewTab.classList.remove("selected");
+  writeTab.classList.add("selected");
+  previewTab.setAttribute("aria-selected", "false");
+  writeTab.setAttribute("aria-selected", "true");
+  preview.classList.add("hidden");
+  preview.textContent = "";
+  pdfPreview.classList.add("hidden");
+  document.querySelector<HTMLButtonElement>("#open-drive-button")!.classList.add("hidden");
+  document.querySelector<HTMLElement>("#compile-status")!.classList.toggle("hidden", activeDocument.format !== "latex");
+  document.querySelector<HTMLElement>("#compile-status")!.textContent = activeDocument.format === "latex" ? "Ready to compile" : "";
+  updateCounts();
+  updateActiveDocumentUI();
+  setSyncStatus("Saved on this device", "local");
+
+  if (accessToken && navigator.onLine) {
+    setBusy(true);
+    setSyncStatus("Loading from Google Drive…", "syncing");
+    try {
+      await initializeDriveFile();
+      updateActiveDocumentUI();
+    } catch (error) {
+      setSyncStatus(errorMessage(error), "error");
+      showToast(errorMessage(error));
+    } finally {
+      setBusy(false);
+      updateSyncButton();
+      updateDriveCard();
+      if (accessToken && currentDraft.fileId && isLocallyDirty() && !pendingConflict && navigator.onLine) {
+        void syncDocument();
+      }
+    }
+  }
+}
+
+async function getLatexCompiler(): Promise<SiglumCompiler> {
+  if (compiler) return compiler;
+  if (compilerPromise) return compilerPromise;
+  compilerPromise = (async () => {
+    const runtime = await resolveRuntime();
+    const instance = new SiglumCompiler({
+      ...runtime,
+      workerUrl,
+      verbose: false,
+      onLog: (message) => {
+        compilerMessages.push(message);
+        if (compilerMessages.length > 200) compilerMessages.shift();
+      },
+      onProgress: (stage, detail) => {
+        document.querySelector<HTMLElement>("#compile-status")!.textContent = `${stage}: ${detail}`;
+      },
+    });
+    try {
+      await instance.init();
+      compiler = instance;
+      return instance;
+    } catch (error) {
+      instance.terminate();
+      throw error;
+    }
+  })().catch((error: unknown) => {
+    compilerPromise = null;
+    throw error;
+  });
+  return compilerPromise;
+}
+
+function prepareLatexProject(source: string) {
+  const additionalFiles: Record<string, string> = {};
+  const mainSource = source.replace(
+    /\\begin\{filecontents\*?\}\{([^}]+\.bib)\}([\s\S]*?)\\end\{filecontents\*?\}/gi,
+    (_environment, fileName: string, content: string) => {
+      additionalFiles[fileName] = content.replace(/^\r?\n/, "");
+      return "";
+    },
+  );
+  return { mainSource, additionalFiles };
+}
+
+function addCachedPackageAliases(engine: SiglumCompiler, projectFiles: Record<string, string | Uint8Array>) {
+  const aliases = { ...projectFiles };
+  const cachedFiles = engine.ctanFetcher.getCachedFiles();
+  const packageFilePattern = /\.(?:sty|cls|bst|cfg|def|fd|tex|bib)$/i;
+  for (const [path, content] of Object.entries(cachedFiles)) {
+    const fileName = path.split(/[\\/]/).at(-1);
+    if (fileName && packageFilePattern.test(fileName) && !(fileName in aliases)) aliases[fileName] = content;
+  }
+  return aliases;
+}
+
+async function compileLatex() {
+  if (activeDocument.format !== "latex" || isLatexCompiling) return;
+  const compileId = ++latestCompileId;
+  const documentKey = activeDocument.key;
+  const source = editor.value;
+  isLatexCompiling = true;
+  compilerMessages = [];
+  const compileStatus = document.querySelector<HTMLElement>("#compile-status")!;
+  compileButton.disabled = true;
+  compileButton.querySelector("span")!.textContent = "Compiling…";
+  compileStatus.classList.remove("hidden");
+  compileStatus.textContent = navigator.onLine ? "Starting the LaTeX engine…" : "Compiling with cached TeX packages…";
+  try {
+    const engine = await getLatexCompiler();
+    const project = prepareLatexProject(source);
+    const compileOptions = {
+      engine: detectEngine(source),
+      mainFile: activeDocument.fileName,
+      additionalFiles: project.additionalFiles,
+    };
+    let result: CompileResult = await engine.compile(project.mainSource, compileOptions);
+    for (let attempt = 0; !result.success && attempt < 2; attempt += 1) {
+      const missingPackage = /(?:LaTeX Error: File .* not found|File .* not found|I can't find file)/i.test(`${result.error}\n${result.log ?? ""}`);
+      if (!missingPackage) break;
+      const additionalFiles = addCachedPackageAliases(engine, project.additionalFiles);
+      if (Object.keys(additionalFiles).length === Object.keys(project.additionalFiles).length) break;
+      compilerMessages.push(`Retrying with ${Object.keys(additionalFiles).length - Object.keys(project.additionalFiles).length} cached package files available to the document.`);
+      result = await engine.compile(project.mainSource, { ...compileOptions, additionalFiles });
+    }
+    if (compileId !== latestCompileId || activeDocument.key !== documentKey) return;
+    if (editor.value !== source) {
+      compileStatus.textContent = "Source changed during compile; compile again.";
+      return;
+    }
+    if (!result.success) {
+      if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
+      currentPdfUrl = null;
+      pdfPreview.removeAttribute("src");
+      downloadPdfButton.classList.add("hidden");
+      const details = compilerMessages.filter((message) => /CTAN|TEXLIVE|bundle fetch|package/i.test(message)).slice(-24).join("\n");
+      preview.textContent = `${result.error}\n\n${result.log ?? ""}${details ? `\n\nPackage loading details:\n${details}` : ""}`;
+      preview.classList.remove("hidden");
+      pdfPreview.classList.add("hidden");
+      activateTab("preview");
+      compileStatus.textContent = "Compilation failed · see the log";
+      return;
+    }
+    if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
+    currentPdfUrl = URL.createObjectURL(new Blob([result.pdf], { type: "application/pdf" }));
+    pdfPreview.src = currentPdfUrl;
+    downloadPdfButton.classList.remove("hidden");
+    compileStatus.textContent = result.cached ? "PDF ready · cached result" : "PDF ready";
+    activateTab("preview");
+  } catch (error) {
+    if (compileId !== latestCompileId || activeDocument.key !== documentKey) return;
+    const message = errorMessage(error);
+    preview.textContent = `${message}\n\nThe first compile needs an internet connection to fetch the TeX engine and required packages. Try again online, then cached packages can be used offline.`;
+    preview.classList.remove("hidden");
+    pdfPreview.classList.add("hidden");
+    activateTab("preview");
+    compileStatus.textContent = "Could not start the LaTeX engine";
+  } finally {
+    if (compileId === latestCompileId) {
+      isLatexCompiling = false;
+      compileButton.disabled = false;
+      compileButton.querySelector("span")!.textContent = "Compile PDF";
+    }
+  }
+}
+
 async function syncDocument() {
   if (!accessToken || !currentDraft.fileId || !navigator.onLine || isBusy) return;
   if (pendingConflict) return;
@@ -670,7 +1047,7 @@ async function syncDocument() {
     setSyncStatus(errorMessage(error), "error");
   } finally {
     setBusy(false);
-    syncButton.disabled = !accessToken || !currentDraft.fileId || !navigator.onLine;
+    updateSyncButton();
     if (editsArrivedDuringUpload && accessToken && currentDraft.fileId && !pendingConflict && navigator.onLine) {
       queueSync();
     }
@@ -687,7 +1064,10 @@ function queueSync() {
 function startRemoteChecks() {
   window.clearInterval(remoteCheckTimer);
   remoteCheckTimer = window.setInterval(() => {
-    if (!document.hidden && navigator.onLine && accessToken && !isBusy) void syncDocument();
+    if (!document.hidden && navigator.onLine && accessToken && !isBusy) {
+      if (currentDraft.fileId) void syncDocument();
+      else void connectAndLoad();
+    }
   }, 15000);
 }
 
@@ -726,39 +1106,80 @@ function setOnlineState() {
   document.querySelector("#network-label")!.textContent = online ? "Online" : "Offline";
   document.querySelector(".network-indicator")!.classList.toggle("offline", !online);
   document.querySelector("#network-status-small")!.textContent = online ? "Ready to sync" : "Offline · edits stay on this device";
-  syncButton.disabled = !online || !accessToken || !currentDraft.fileId || isBusy;
+  updateSyncButton();
   updateDriveCard();
-  if (online && accessToken) void syncDocument();
+  if (online && accessToken && !isBusy) {
+    if (currentDraft.fileId) void syncDocument();
+    else void connectAndLoad();
+  }
   else if (!online) setSyncStatus("Offline · local changes are safe", "local");
 }
 
 editor.addEventListener("input", () => {
   updateDocument(editor.value);
   updateCounts();
+  if (activeDocument.format === "latex") {
+    if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
+    currentPdfUrl = null;
+    pdfPreview.removeAttribute("src");
+    pdfPreview.classList.add("hidden");
+    downloadPdfButton.classList.add("hidden");
+    document.querySelector<HTMLElement>("#compile-status")!.textContent = "Source changed · compile to refresh PDF";
+    if (isPreview) {
+      preview.textContent = "Source changed. Compile this document to refresh the PDF preview.";
+      preview.classList.remove("hidden");
+    }
+  }
   void persistDraft().then(queueSync).catch((error) => setSyncStatus(errorMessage(error), "error"));
-  if (isPreview) void renderPreview();
+  if (isPreview && activeDocument.format === "markdown") void renderPreview();
 });
 writeTab.addEventListener("click", () => activateTab("write"));
 previewTab.addEventListener("click", () => activateTab("preview"));
+document.querySelector("#markdown-nav")!.addEventListener("click", () => void switchDocument("markdown-sync-test"));
+document.querySelector("#latex-nav")!.addEventListener("click", () => void switchDocument("research-paper"));
 connectButton.addEventListener("click", () => void connectAndLoad());
 chooseFolderButton.addEventListener("click", () => void chooseDriveFolder());
-syncButton.addEventListener("click", () => void (accessToken ? syncDocument() : connectAndLoad()));
+syncButton.addEventListener("click", () => void (accessToken && currentDraft.fileId ? syncDocument() : connectAndLoad()));
+compileButton.addEventListener("click", () => void compileLatex());
+templateSelect.addEventListener("change", () => {
+  const templateId = templateSelect.value as LatexTemplateId;
+  if (!window.confirm(`Replace this document with the ${LATEX_TEMPLATES[templateId].label} template?`)) {
+    templateSelect.value = currentDraft.templateId ?? "ieee";
+    return;
+  }
+  currentDraft.templateId = templateId;
+  updateDocument(LATEX_TEMPLATES[templateId].content);
+  void persistDraft().then(queueSync).catch((error) => setSyncStatus(errorMessage(error), "error"));
+  if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
+  currentPdfUrl = null;
+  pdfPreview.removeAttribute("src");
+  downloadPdfButton.classList.add("hidden");
+  document.querySelector<HTMLElement>("#compile-status")!.textContent = "Template changed · compile to preview";
+  updateActiveDocumentUI();
+});
 document.querySelector("#use-drive-button")!.addEventListener("click", () => void useDriveVersion());
 document.querySelector("#keep-local-button")!.addEventListener("click", () => void keepLocalVersion());
 document.querySelector("#download-button")!.addEventListener("click", () => {
-  const url = URL.createObjectURL(new Blob([editor.value], { type: "text/markdown;charset=utf-8" }));
+  const url = URL.createObjectURL(new Blob([editor.value], { type: `${activeDocument.mimeType};charset=utf-8` }));
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = "research-notes.md";
+  anchor.download = activeDocument.fileName;
   anchor.click();
   URL.revokeObjectURL(url);
 });
+downloadPdfButton.addEventListener("click", () => {
+  if (!currentPdfUrl) return;
+  const anchor = document.createElement("a");
+  anchor.href = currentPdfUrl;
+  anchor.download = activeDocument.fileName.replace(/\.tex$/i, ".pdf");
+  anchor.click();
+});
 document.querySelector("#copy-markdown-button")!.addEventListener("click", async () => {
   await navigator.clipboard.writeText(editor.value);
-  showToast("Markdown copied to clipboard.");
+  showToast(`${activeDocument.format === "latex" ? "LaTeX" : "Markdown"} source copied to clipboard.`);
 });
 document.querySelector("#account-button")!.addEventListener("click", () => {
-  if (accessToken) void syncDocument();
+  if (accessToken && currentDraft.fileId) void syncDocument();
   else void connectAndLoad();
 });
 document.querySelector("#offline-help-button")!.addEventListener("click", () => {
@@ -767,10 +1188,16 @@ document.querySelector("#offline-help-button")!.addEventListener("click", () => 
 window.addEventListener("online", setOnlineState);
 window.addEventListener("offline", setOnlineState);
 window.addEventListener("focus", () => {
-  if (accessToken && navigator.onLine) void syncDocument();
+  if (accessToken && navigator.onLine) {
+    if (currentDraft.fileId) void syncDocument();
+    else void connectAndLoad();
+  }
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && accessToken && navigator.onLine) void syncDocument();
+  if (!document.hidden && accessToken && navigator.onLine) {
+    if (currentDraft.fileId) void syncDocument();
+    else void connectAndLoad();
+  }
 });
 
 async function boot() {
@@ -785,7 +1212,7 @@ async function boot() {
     editor.value = currentDraft.content;
     updateCounts();
     setSyncStatus("Saved on this device", "local");
-    updateDriveCard();
+    updateActiveDocumentUI();
   } catch (error) {
     setSyncStatus(errorMessage(error), "error");
   }

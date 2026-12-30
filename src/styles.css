@@ -72,6 +72,8 @@ button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px sol
 .file-nav { width: 100%; display: flex; align-items: center; gap: 9px; padding: 9px 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; font-size: 11px; color: #59645e; cursor: pointer; }
 .file-nav.active { color: #284638; background: #edf3ef; font-weight: 600; }
 .file-type-icon, .markdown-glyph { width: 19px; height: 19px; display: inline-grid; place-items: center; border-radius: 4px; color: #6b8b78; background: #e4eee7; font: 500 8px "DM Mono", monospace; letter-spacing: -.08em; }
+.latex-icon { font-size: 7px; letter-spacing: -.12em; }
+.latex-icon sub { font-size: 5px; }
 .file-nav-dot { margin-left: auto; width: 5px; height: 5px; border-radius: 50%; background: #82ab94; }
 .new-file-button { margin-top: 8px; width: 100%; padding: 9px 10px; display: flex; align-items: center; gap: 9px; border: 0; background: transparent; color: #a1a9a5; font-size: 10px; text-align: left; }
 .new-file-button > span:first-child { font-size: 17px; line-height: 10px; }
@@ -113,6 +115,8 @@ button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px sol
 .markdown-glyph { width: 15px; height: 15px; font-size: 7px; }
 .meta-separator { color: #c9cecb; }
 .document-actions { display: flex; gap: 8px; align-items: center; }
+.template-control { display: inline-flex; align-items: center; gap: 7px; color: #89948e; font-size: 9px; }
+.template-control select { min-height: 34px; max-width: 155px; padding: 0 26px 0 9px; border: 1px solid #e0e6e2; border-radius: 7px; background: #fff; color: #53635b; font: 500 9px "DM Sans", sans-serif; }
 .button-outline { border-color: #e0e6e2; background: #fff; color: #66716b; }
 .button-outline:hover:not(:disabled) { border-color: #c6d5cc; background: #fbfdfb; color: #315646; }
 .button-accent { color: #f7faf8; background: #678775; }
@@ -138,11 +142,13 @@ button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px sol
 .editor-tab.selected { color: #315646; }
 .editor-tab.selected::after { content: ""; position: absolute; right: 9px; bottom: -1px; left: 9px; height: 2px; background: #5a8a70; border-radius: 2px 2px 0 0; }
 .editor-tools { display: flex; align-items: center; gap: 10px; padding-right: 14px; }
+.compile-status { max-width: min(390px, 40vw); overflow: hidden; color: #73867b; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .keyboard-hint { color: #b1b8b4; font: 8px "DM Mono", monospace; letter-spacing: .07em; }
 .editor-body { min-height: 450px; }
 #editor { display: block; width: 100%; min-height: 450px; resize: vertical; padding: 27px 31px 32px; border: 0; outline: 0; background: #fff; color: #38443d; font: 12px/1.9 "DM Mono", ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 2; }
 #editor:focus-visible { outline: 0; }
 .markdown-preview { min-height: 450px; max-width: 720px; margin: 0 auto; padding: 33px 42px 45px; color: #303b35; font: 14px/1.75 "DM Sans", sans-serif; overflow-wrap: anywhere; }
+.pdf-preview { display: block; width: 100%; height: min(78vh, 1000px); min-height: 450px; border: 0; background: #f0f2f1; }
 .markdown-preview h1, .markdown-preview h2, .markdown-preview h3 { color: #263a30; font-family: "Newsreader", Georgia, serif; font-weight: 500; line-height: 1.25; }
 .markdown-preview h1 { margin: 0 0 20px; font-size: 30px; }
 .markdown-preview h2 { margin: 31px 0 12px; font-size: 22px; }
@@ -187,14 +193,20 @@ button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px sol
   .topbar { height: 57px; padding: 0 15px; }
   .brand-name { font-size: 13px; }
   .workspace { display: flex; flex-direction: column; min-height: calc(100vh - 57px); }
-  .sidebar { min-height: 0; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; padding: 12px 15px; border-right: 0; border-bottom: 1px solid #e9ecea; }
-  .sidebar-heading, .workspace-switcher, .nav-section-label, .file-nav, .new-file-button, .sidebar-spacer, .sidebar-footer { display: none; }
+  .sidebar { min-height: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto; align-items: center; gap: 8px; padding: 12px 15px; border-right: 0; border-bottom: 1px solid #e9ecea; }
+  .sidebar-heading, .workspace-switcher, .nav-section-label, .new-file-button, .sidebar-spacer, .sidebar-footer { display: none; }
+  .file-nav { display: flex; min-width: 0; padding: 7px 8px; font-size: 10px; }
+  #markdown-nav { grid-column: 1; grid-row: 1; }
+  #latex-nav { grid-column: 2; grid-row: 1; }
   .drive-card { display: flex; align-items: center; gap: 9px; padding: 0; border: 0; background: transparent; box-shadow: none; }
+  .drive-card { grid-column: 1 / -1; grid-row: 2; justify-self: end; }
   .drive-card-top { margin: 0; }
   .drive-logo { width: 19px; height: 19px; }
   .drive-logo svg { width: 19px; height: 19px; }
   .state-pill { display: none; }
   .drive-card h2, .drive-card p, .text-button { display: none; }
+  #choose-folder-button:not(.hidden) { display: inline-flex; }
+  #folder-picker-note:not(.hidden) { display: block; }
   .button-full { width: auto; min-height: 31px; padding: 0 10px; }
   .button-full .button-icon { display: none; }
   .main-panel { padding: 26px 15px 24px; }
@@ -205,7 +217,7 @@ button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px sol
   .setup-banner, .sync-alert { padding: 11px; }
   .sync-alert { flex-wrap: wrap; }
   .alert-actions { width: 100%; justify-content: flex-end; }
-  .editor-body, #editor, .markdown-preview { min-height: 52vh; }
+  .editor-body, #editor, .markdown-preview, .pdf-preview { min-height: 52vh; }
   #editor { padding: 21px 17px 25px; font-size: 11px; }
   .markdown-preview { padding: 24px 20px 35px; }
   .editor-footer { padding: 8px 12px; align-items: flex-start; flex-direction: column; gap: 5px; }
@@ -214,6 +226,9 @@ button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px sol
   .below-editor p { min-width: calc(100% - 32px); }
   .learn-link { margin-left: 26px; }
   .keyboard-hint { display: none; }
+  .compile-status { max-width: 44vw; font-size: 8px; }
+  .template-control { font-size: 8px; }
+  .template-control select { max-width: 128px; min-height: 32px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

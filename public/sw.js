@@ -1,4 +1,4 @@
-const CACHE_NAME = "paper-anywhere-shell-v1";
+const CACHE_NAME = "paper-anywhere-shell-v2";
 const OFFLINE_URL = "./";
 
 self.addEventListener("install", (event) => {
