@@ -286,11 +286,11 @@ async function requestAccessToken(): Promise<string> {
   });
 }
 
-async function driveRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function driveRequestAt<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (!accessToken) throw new Error("Connect Google Drive to sync this file.");
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${accessToken}`);
-  const response = await fetch(`https://www.googleapis.com/drive/v3${path}`, { ...init, headers });
+  const response = await fetch(url, { ...init, headers });
   if (response.status === 401) {
     accessToken = null;
     setBusy(false);
@@ -301,6 +301,14 @@ async function driveRequest<T>(path: string, init: RequestInit = {}): Promise<T>
     throw new Error(body?.error?.message ?? `Google Drive returned ${response.status}.`);
   }
   return response.json() as Promise<T>;
+}
+
+async function driveRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return driveRequestAt<T>(`https://www.googleapis.com/drive/v3${path}`, init);
+}
+
+async function driveUploadRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return driveRequestAt<T>(`https://www.googleapis.com/upload/drive/v3${path}`, init);
 }
 
 async function findWorkspaceFolder(): Promise<DriveFile | null> {
@@ -408,7 +416,7 @@ async function createTestFile(content: string, folderId: string): Promise<DriveF
     description: "Markdown sync test file created by Paper Anywhere.",
     appProperties: { [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE },
   }, content);
-  return driveRequest<DriveFile>("/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,version,webViewLink", {
+  return driveUploadRequest<DriveFile>("/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,version,webViewLink", {
     method: "POST",
     headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
     body,
@@ -416,7 +424,7 @@ async function createTestFile(content: string, folderId: string): Promise<DriveF
 }
 
 async function updateTestFile(fileId: string, content: string): Promise<DriveFile> {
-  await driveRequest<DriveFile>(`/files/${encodeURIComponent(fileId)}?uploadType=media`, {
+  await driveUploadRequest<DriveFile>(`/files/${encodeURIComponent(fileId)}?uploadType=media`, {
     method: "PATCH",
     headers: { "Content-Type": "text/markdown; charset=UTF-8" },
     body: content,

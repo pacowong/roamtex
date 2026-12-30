@@ -18,10 +18,10 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
     });
   });
   await page.route("https://accounts.google.com/gsi/client", (route) => route.fulfill({ status: 200, contentType: "application/javascript", body: "" }));
-  await page.route("https://www.googleapis.com/drive/v3/**", async (route) => {
+  await page.route(/^https:\/\/www\.googleapis\.com\/(?:upload\/)?drive\/v3\//, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const path = url.pathname.replace("/drive/v3", "");
+    const path = url.pathname.replace(/^\/(?:upload\/)?drive\/v3/, "");
     const cors = {
       "access-control-allow-origin": "*",
       "access-control-allow-headers": "authorization,content-type",
