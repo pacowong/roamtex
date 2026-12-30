@@ -1,0 +1,18 @@
+{
+  "name": "Paper Anywhere",
+  "short_name": "Paper Anywhere",
+  "description": "An offline-first writing workspace synced with Google Drive.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#f7f8fa",
+  "theme_color": "#f7f8fa",
+  "icons": [
+    {
+      "src": "./icons/paper-anywhere.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

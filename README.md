@@ -1,0 +1,59 @@
+# Paper Anywhere
+
+An offline-first writing workspace. The first slice is intentionally small: one Markdown document stored in Google Drive and cached locally. It exercises the cross-device sync path before the LaTeX compiler and multi-file project model are added.
+
+## Run locally
+
+1. Install Node.js 20 or newer.
+2. Create a Google Cloud project, enable the Google Drive API, and configure the OAuth consent screen.
+3. Create a **Web application** OAuth client. Add `http://localhost:5173` and the HTTPS origin you will use on your devices to **Authorized JavaScript origins**. Reuse this same client ID on both origins so the app can access its own Drive file from each device. For an app in Testing status, add your Google account as a test user.
+4. Copy `.env.example` to `.env.local` and put the OAuth client ID in `VITE_GOOGLE_CLIENT_ID`.
+5. Run:
+
+   ```sh
+   npm install
+   npm run dev
+   ```
+
+The app can be built without a real Google client ID; Drive sync stays disabled until it is configured. The Playwright tests use a mock Google OAuth response and mock Drive API so the sync flow can be checked without writing test files to a real Drive account. Run them with `npm run test:e2e`.
+
+The browser app uses Google Identity Services and the Drive API directly. It requests the `drive.file` scope and creates a `Paper Anywhere` folder containing `Paper Anywhere - Markdown Sync Test.md`. It also moves the earlier app-created root test file into that folder if one exists. No OAuth client secret belongs in this static app.
+
+## Drive sync check
+
+1. Open the local app online and connect the first browser/device to Drive.
+2. Edit the Markdown text. Local autosave happens immediately; Drive autosave follows after a short pause.
+3. Open the same app on a second browser/device, connect the same Google account, and confirm it loads the same file.
+4. Edit from either device and wait for the other one to receive the change. The app checks Drive when it regains focus and periodically while open.
+5. To check offline behavior, take one connected device offline, edit the document, then reconnect it. The edit should sync after reconnection.
+6. To check conflict handling, make different edits on two devices before either one syncs. The app should offer the Drive copy or the local copy and preserve local edits until you choose.
+
+Each device must connect and load the workspace once while online before it can edit that workspace offline. The app shell and local Markdown draft are cached by the PWA; Google authorization and Drive sync require a network connection.
+
+## Test from another computer on your LAN
+
+The dev server binds to all network interfaces. Open the `Network` URL printed by Vite on the other computer (currently `http://192.168.18.16:5173`). Both computers must be on a network that allows device-to-device connections. `localhost` on the second computer points back to that computer, not this server.
+
+Google OAuth checks the requesting page's exact origin. Try adding the LAN origin, including its port, to the Web OAuth client's **Authorized JavaScript origins** before testing Drive from that computer; if Google rejects the plain-HTTP IP origin, use HTTPS. A LAN IP over plain HTTP is not a secure browser context, so service workers and installable offline-PWA behavior require an HTTPS URL (or `localhost` on the same device). Use a shared HTTPS preview for the full PWA and cross-device test.
+
+## Deploy
+
+Run `npm run build` and publish the `dist/` directory to any HTTPS static host. Add that deployment's origin to the OAuth client's Authorized JavaScript origins. GitHub Pages and Cloudflare Pages both work; the OAuth client ID is build-time public configuration.
+
+### GitHub Pages
+
+This repository includes a Pages workflow at `.github/workflows/pages.yml`.
+
+1. Create a GitHub repository and push this project to its `main` branch.
+2. In **Settings → Pages**, choose **GitHub Actions** as the build and deployment source.
+3. In **Settings → Secrets and variables → Actions → Variables**, add `VITE_GOOGLE_CLIENT_ID` with the Web client ID value. It is public browser configuration; keep `.env.local` out of Git.
+4. Push to `main` or run the workflow manually. GitHub Pages will provide a URL like `https://<owner>.github.io/<repository>/`.
+5. Add the site's origin, `https://<owner>.github.io` (without the repository path), to the OAuth client's **Authorized JavaScript origins**.
+
+GitHub Pages is available for public repositories on GitHub Free; private-repository Pages requires a plan that supports it. See [GitHub's Pages availability docs](https://docs.github.com/en/pages/getting-started-with-github-pages/about-github-pages).
+
+## Next steps
+
+- Support multiple Drive-backed projects and files.
+- Add IEEEtran and acmart templates plus BibTeX and Google Scholar BibTeX import.
+- Add a local WebAssembly LaTeX engine and offline package bundle.
