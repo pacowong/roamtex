@@ -220,6 +220,7 @@ test("creates and syncs the LaTeX source as a separate Drive file", async ({ pag
   await titleInput.press("Enter");
   await expect(page.locator("#document-title")).toHaveText("Field Experiments");
   await expect.poll(() => drive.fileName).toBe("Field Experiments.tex");
+  await expect(page.locator("#latex-nav-title")).toHaveText("Field Experiments");
   await expect(page.locator("#save-label")).toHaveText("Synced with Drive");
 });
 
@@ -240,9 +241,11 @@ test("renames a document from its title and loads that name on another device", 
   await titleInput.fill("Field Notes");
   await titleInput.press("Enter");
   await expect(page.locator("#document-title")).toHaveText("Field Notes");
+  await expect(page.locator("#markdown-nav-title")).toHaveText("Field Notes");
   await expect.poll(() => drive.fileName).toBe("Field Notes.md");
   await secondPage.getByRole("button", { name: "Sync now" }).click();
   await expect(secondPage.locator("#document-title")).toHaveText("Field Notes");
+  await expect(secondPage.locator("#markdown-nav-title")).toHaveText("Field Notes");
 });
 
 test("moves the earlier root test file into the dedicated workspace folder", async ({ page }) => {

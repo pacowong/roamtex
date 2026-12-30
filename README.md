@@ -27,6 +27,16 @@ The editor has tabs for `Research Paper.tex` and `references.bib`. The bibliogra
 
 The first compile on each device needs an internet connection to download the engine and any required TeX packages. The engine and packages are cached in that browser for later offline compiles. A package used for the first time must be downloaded while online, and each device builds its own cache.
 
+## Code boundaries
+
+- `src/main.ts` owns the browser UI and coordinates document, sync, and conflict state.
+- `src/document-model.ts` defines document templates and pure title and BibTeX helpers.
+- `src/draft-store.ts` owns IndexedDB reads and writes; each write stores a snapshot of the draft.
+- `src/google-drive.ts` contains the authenticated Drive API client and file operations.
+- `src/latex-workspace.ts` prepares project files and owns the WebAssembly compiler lifecycle.
+
+Keep Drive HTTP requests and local persistence inside their clients. The UI owns Google authorization and Picker state, and persists draft changes before asking Drive to reconcile them so a network failure leaves a recoverable local draft.
+
 ## Drive sync check
 
 1. Open the local app online and connect the first browser/device to Drive.

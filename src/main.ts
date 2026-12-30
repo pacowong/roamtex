@@ -1,9 +1,26 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { detectEngine, SiglumCompiler, resolveRuntime } from "@siglum/engine";
-import type { CompileResult } from "@siglum/engine/compiler";
 import workerUrl from "@siglum/engine/worker?url";
 import "./styles.css";
+import {
+  createDraft,
+  DEFAULT_SIDEBAR_TITLES,
+  DOCUMENTS,
+  extractEmbeddedBibliography,
+  LATEX_TEMPLATES,
+  replaceEmbeddedBibliography,
+  sidebarTitleFor,
+  titleFromFileName,
+  type DocumentDefinition,
+  type DocumentKey,
+  type DriveFile,
+  type LatexTemplateId,
+  type PendingConflict,
+  type StoredDraft,
+} from "./document-model";
+import { draftStore } from "./draft-store";
+import { GoogleDriveClient } from "./google-drive";
+import { LatexWorkspace } from "./latex-workspace";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() ?? "";
 const PICKER_API_KEY = import.meta.env.VITE_GOOGLE_API_KEY?.trim() ?? "";
@@ -15,173 +32,6 @@ const APP_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
 const APP_FOLDER_PROPERTY_VALUE = "workspace-folder-v1";
 const APP_PROPERTY_KEY = "paperAnywhereWorkspace";
 const APP_FOLDER_ID_PROPERTY = "paperAnywhereFolderId";
-const MARKDOWN_PROPERTY_VALUE = "markdown-sync-pilot-v1";
-const LATEX_PROPERTY_VALUE = "latex-paper-v1";
-const DEFAULT_CONTENT = `# Research notes
-
-This is the first Paper Anywhere sync test. Edit this Markdown file on one device, then open the same workspace on another device to check Drive sync.
-
-## Ideas
-
-- Add an introduction here
-- Collect references and questions
-
-## References
-
-Add links or notes here. Use the Research paper file in the sidebar for LaTeX.
-`;
-
-const IEEE_TEMPLATE = String.raw`\begin{filecontents*}{references.bib}
-% Paste BibTeX entries copied from Google Scholar into this file.
-@inproceedings{sample2024,
-  author    = {Sample, Alex and Researcher, Riley},
-  title     = {A Sample Research Paper},
-  booktitle = {Proceedings of the Sample Conference},
-  publisher = {Sample Publisher},
-  address   = {Sample City},
-  year      = {2024},
-  pages     = {1--8}
-}
-\end{filecontents*}
-
-\documentclass[conference]{IEEEtran}
-\usepackage{cite}
-\usepackage{amsmath,amssymb}
-
-\title{A Sample Research Paper}
-\author{\IEEEauthorblockN{Alex Sample}
-\IEEEauthorblockA{Example University\\
-Email: alex@example.edu}}
-
-\begin{document}
-\maketitle
-
-\begin{abstract}
-Replace this text with a short summary of your research question, method, and findings.
-\end{abstract}
-
-\section{Introduction}
-Start writing here. This template uses IEEE conference formatting and BibTeX.
-For example, cite a reference with \verb|\cite{sample2024}| \cite{sample2024}.
-
-\section{Method}
-Describe your method here. Inline math: $E = mc^2$.
-
-\section{Conclusion}
-Summarize the paper's contributions and limitations.
-
-\bibliographystyle{IEEEtran}
-\bibliography{references}
-\end{document}
-`;
-
-const ACM_TEMPLATE = String.raw`\begin{filecontents*}{references.bib}
-% Paste BibTeX entries copied from Google Scholar into this file.
-@inproceedings{sample2024,
-  author    = {Sample, Alex and Researcher, Riley},
-  title     = {A Sample Research Paper},
-  booktitle = {Proceedings of the Sample Conference},
-  publisher = {Sample Publisher},
-  address   = {Sample City},
-  year      = {2024},
-  pages     = {1--8}
-}
-\end{filecontents*}
-
-\documentclass[sigconf,review,anonymous]{acmart}
-
-\begin{document}
-\title{A Sample Research Paper}
-
-\begin{abstract}
-Replace this text with a short summary of your research question, method, and findings.
-\end{abstract}
-
-\maketitle
-
-\section{Introduction}
-Start writing here. This template uses the ACM conference format and BibTeX.
-For example, cite a reference with \verb|\cite{sample2024}| \cite{sample2024}.
-
-\section{Method}
-Describe your method here. Inline math: $E = mc^2$.
-
-\section{Conclusion}
-Summarize the paper's contributions and limitations.
-
-\bibliographystyle{ACM-Reference-Format}
-\bibliography{references}
-\end{document}
-`;
-
-type DocumentDefinition = {
-  key: "markdown-sync-test" | "research-paper";
-  title: string;
-  fileName: string;
-  mimeType: string;
-  propertyValue: string;
-  format: "markdown" | "latex";
-  defaultContent: string;
-};
-
-const DOCUMENTS: Record<DocumentDefinition["key"], DocumentDefinition> = {
-  "markdown-sync-test": {
-    key: "markdown-sync-test",
-    title: "Markdown sync test",
-    fileName: "Paper Anywhere - Markdown Sync Test.md",
-    mimeType: "text/markdown",
-    propertyValue: MARKDOWN_PROPERTY_VALUE,
-    format: "markdown",
-    defaultContent: DEFAULT_CONTENT,
-  },
-  "research-paper": {
-    key: "research-paper",
-    title: "Research paper",
-    fileName: "Research Paper.tex",
-    mimeType: "text/plain",
-    propertyValue: LATEX_PROPERTY_VALUE,
-    format: "latex",
-    defaultContent: IEEE_TEMPLATE,
-  },
-};
-
-type LatexTemplateId = "ieee" | "acm";
-
-const LATEX_TEMPLATES: Record<LatexTemplateId, { label: string; content: string }> = {
-  ieee: { label: "IEEE Conference", content: IEEE_TEMPLATE },
-  acm: { label: "ACM Conference", content: ACM_TEMPLATE },
-};
-
-type StoredDraft = {
-  key: DocumentDefinition["key"];
-  content: string;
-  baselineContent: string;
-  fileId: string | null;
-  version: string | null;
-  title?: string;
-  fileName?: string;
-  baselineFileName?: string | null;
-  folderId?: string | null;
-  folderName?: string | null;
-  templateId?: LatexTemplateId;
-  updatedAt: number;
-};
-
-type DriveFile = {
-  id: string;
-  name: string;
-  mimeType?: string;
-  modifiedTime?: string;
-  version?: string;
-  webViewLink?: string;
-  parents?: string[];
-  appProperties?: Record<string, string>;
-};
-
-type PendingConflict = {
-  content: string;
-  version: string;
-};
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
@@ -203,8 +53,8 @@ app.innerHTML = `
         <div class="sidebar-heading">YOUR WORKSPACE <button class="icon-button subtle" aria-label="More workspace options" title="More options" type="button"><svg viewBox="0 0 20 20"><circle cx="4" cy="10" r="1.4"/><circle cx="10" cy="10" r="1.4"/><circle cx="16" cy="10" r="1.4"/></svg></button></div>
         <button class="workspace-switcher" type="button"><span class="workspace-avatar">P</span><span class="workspace-name-wrap"><strong>Personal workspace</strong><small>Private to you</small></span><svg class="chevron" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button>
         <div class="nav-section-label">FILES</div>
-        <button class="file-nav active" id="markdown-nav" type="button"><span class="file-type-icon markdown-icon" aria-hidden="true">MD</span><span>Markdown</span><span class="file-nav-dot"></span></button>
-        <button class="file-nav" id="latex-nav" type="button"><span class="file-type-icon latex-icon" aria-hidden="true">TEX</span><span>Research paper</span><span class="file-nav-dot"></span></button>
+        <button class="file-nav active" id="markdown-nav" type="button"><span class="file-type-icon markdown-icon" aria-hidden="true">MD</span><span id="markdown-nav-title">Markdown</span><span class="file-nav-dot"></span></button>
+        <button class="file-nav" id="latex-nav" type="button"><span class="file-type-icon latex-icon" aria-hidden="true">TEX</span><span id="latex-nav-title">Research paper</span><span class="file-nav-dot"></span></button>
         <button class="new-file-button" type="button" disabled title="More document types are coming soon"><span>＋</span> New document <span class="soon-label">SOON</span></button>
         <div class="sidebar-spacer"></div>
 
@@ -284,6 +134,8 @@ const previewTab = document.querySelector<HTMLButtonElement>("#preview-tab")!;
 const latexFilebar = document.querySelector<HTMLElement>("#latex-filebar")!;
 const latexSourceFileTab = document.querySelector<HTMLButtonElement>("#latex-source-file-tab")!;
 const latexBibFileTab = document.querySelector<HTMLButtonElement>("#latex-bib-file-tab")!;
+const markdownNavTitle = document.querySelector<HTMLElement>("#markdown-nav-title")!;
+const latexNavTitle = document.querySelector<HTMLElement>("#latex-nav-title")!;
 const connectButton = document.querySelector<HTMLButtonElement>("#connect-button")!;
 const syncButton = document.querySelector<HTMLButtonElement>("#sync-button")!;
 const compileButton = document.querySelector<HTMLButtonElement>("#compile-button")!;
@@ -301,42 +153,46 @@ let accessToken: string | null = null;
 let activeDocument = DOCUMENTS["markdown-sync-test"];
 let currentDraft: StoredDraft = createDraft(activeDocument);
 let activeLatexFile: "source" | "bibliography" = "source";
+let sidebarTitles = { ...DEFAULT_SIDEBAR_TITLES };
 let pendingConflict: PendingConflict | null = null;
 let saveTimer: number | undefined;
 let remoteCheckTimer: number | undefined;
 let isBusy = false;
 let isPreview = false;
 let isRenamingTitle = false;
+let isSwitchingDocument = false;
+let isLoadingDriveDocument = false;
+let isFolderPickerOpen = false;
+let isResolvingConflict = false;
 let toastTimer: number | undefined;
-let databasePromise: Promise<IDBDatabase> | null = null;
 let pickerLibraryPromise: Promise<void> | null = null;
 let workspaceFolder: DriveFile | null = null;
-let compiler: SiglumCompiler | null = null;
-let compilerPromise: Promise<SiglumCompiler> | null = null;
-let compilerMessages: string[] = [];
 let currentPdfUrl: string | null = null;
+let compiledLatexSource: string | null = null;
 let latestCompileId = 0;
+let latestPreviewId = 0;
 let isLatexCompiling = false;
+
+const driveClient = new GoogleDriveClient(
+  () => accessToken,
+  () => {
+    accessToken = null;
+    setBusy(isBusy);
+    updateDriveCard();
+  },
+  {
+    appFolderName: APP_FOLDER_NAME,
+    folderMimeType: APP_FOLDER_MIME_TYPE,
+    workspacePropertyKey: APP_PROPERTY_KEY,
+    workspacePropertyValue: APP_FOLDER_PROPERTY_VALUE,
+    folderIdProperty: APP_FOLDER_ID_PROPERTY,
+    appPropertyKey: APP_PROPERTY_KEY,
+  },
+);
+const latexWorkspace = new LatexWorkspace(workerUrl);
 
 const chooseFolderButton = document.querySelector<HTMLButtonElement>("#choose-folder-button")!;
 const folderPickerNote = document.querySelector<HTMLElement>("#folder-picker-note")!;
-
-function createDraft(document: DocumentDefinition): StoredDraft {
-  return {
-    key: document.key,
-    content: document.defaultContent,
-    baselineContent: document.defaultContent,
-    fileId: null,
-    version: null,
-    title: document.title,
-    fileName: document.fileName,
-    baselineFileName: document.fileName,
-    folderId: null,
-    folderName: null,
-    templateId: document.format === "latex" ? "ieee" : undefined,
-    updatedAt: Date.now(),
-  };
-}
 
 function currentDocumentTitle() {
   return currentDraft.title ?? activeDocument.title;
@@ -344,23 +200,6 @@ function currentDocumentTitle() {
 
 function currentDocumentFileName() {
   return currentDraft.fileName ?? activeDocument.fileName;
-}
-
-const EMBEDDED_BIBLIOGRAPHY = /(\\begin\{filecontents\*?\}\{([^}]+\.bib)\})([\s\S]*?)(\\end\{filecontents\*?\})/i;
-
-function extractEmbeddedBibliography(source: string) {
-  const match = EMBEDDED_BIBLIOGRAPHY.exec(source);
-  return match ? match[3].replace(/^\r?\n/, "").replace(/\r?\n$/, "") : "";
-}
-
-function replaceEmbeddedBibliography(source: string, content: string) {
-  const match = EMBEDDED_BIBLIOGRAPHY.exec(source);
-  const normalizedContent = content.replace(/^\r?\n/, "").replace(/\r?\n+$/, "");
-  if (!match) {
-    return `\\begin{filecontents*}{references.bib}\n${normalizedContent}\n\\end{filecontents*}\n\n${source}`;
-  }
-  const replacement = `${match[1]}\n${normalizedContent}\n${match[4]}`;
-  return `${source.slice(0, match.index)}${replacement}${source.slice(match.index + match[0].length)}`;
 }
 
 function selectLatexFile(file: "source" | "bibliography") {
@@ -375,6 +214,15 @@ function selectLatexFile(file: "source" | "bibliography") {
 function updateActiveDocumentUI() {
   const isLatex = activeDocument.format === "latex";
   const isBibliography = isLatex && activeLatexFile === "bibliography";
+  if (isLatex && currentPdfUrl && compiledLatexSource !== currentDraft.content) {
+    URL.revokeObjectURL(currentPdfUrl);
+    currentPdfUrl = null;
+    compiledLatexSource = null;
+    pdfPreview.removeAttribute("src");
+  }
+  sidebarTitles[activeDocument.key] = sidebarTitleFor(activeDocument.key, currentDraft);
+  markdownNavTitle.textContent = sidebarTitles["markdown-sync-test"];
+  latexNavTitle.textContent = sidebarTitles["research-paper"];
   document.querySelector("#breadcrumb-document-title")!.textContent = currentDocumentTitle();
   documentTitle.textContent = currentDocumentTitle();
   documentTitle.setAttribute("aria-label", `${currentDocumentTitle()}. Double-click to rename.`);
@@ -405,11 +253,20 @@ function updateActiveDocumentUI() {
   pdfPreview.classList.toggle("hidden", !isPreview || !isLatex || !currentPdfUrl);
   if (isPreview && !isLatex) void renderPreview();
   if (isLatex && isPreview && !currentPdfUrl) {
-    preview.textContent = "Compile this document to see the PDF preview.";
+    preview.textContent = compiledLatexSource === null ? "Compile this document to see the PDF preview." : "Source changed. Compile this document to refresh the PDF preview.";
     preview.classList.remove("hidden");
   }
   updateSyncButton();
   updateDriveCard();
+}
+
+function updateDocumentInteractivity() {
+  const loading = isLoadingDriveDocument || isSwitchingDocument || isResolvingConflict;
+  editor.readOnly = loading;
+  latexSourceFileTab.disabled = loading;
+  latexBibFileTab.disabled = loading;
+  templateSelect.disabled = loading || isBusy || isRenamingTitle || isLatexCompiling;
+  compileButton.disabled = loading || isBusy || isFolderPickerOpen || isLatexCompiling;
 }
 
 async function renameActiveDocument(input: string) {
@@ -431,7 +288,14 @@ async function renameActiveDocument(input: string) {
   currentDraft.title = title;
   currentDraft.fileName = fileName;
   updateActiveDocumentUI();
-  await persistDraft();
+  try {
+    await persistDraft();
+  } catch (error) {
+    currentDraft.title = previousTitle;
+    currentDraft.fileName = previousFileName;
+    updateActiveDocumentUI();
+    throw error;
+  }
 
   if (!accessToken || !currentDraft.fileId || !navigator.onLine) {
     setSyncStatus("Name saved on this device", "local");
@@ -441,7 +305,7 @@ async function renameActiveDocument(input: string) {
   setBusy(true);
   setSyncStatus("Renaming in Google Drive…", "syncing");
   try {
-    const renamed = await renameDriveFile(currentDraft.fileId, fileName);
+    const renamed = await driveClient.renameFile(currentDraft.fileId, fileName);
     currentDraft.version = renamed.version ?? currentDraft.version;
     currentDraft.fileName = renamed.name ?? fileName;
     currentDraft.baselineFileName = currentDraft.fileName;
@@ -458,13 +322,17 @@ async function renameActiveDocument(input: string) {
     setBusy(false);
     updateDriveCard();
     updateSyncButton();
-    if (isLocallyDirty() && accessToken && navigator.onLine) queueSync();
+    if (hasPendingDriveChanges() && accessToken && navigator.onLine) queueSync();
   }
 }
 
 function startDocumentRename() {
   if (documentTitle.querySelector("input")) return;
-  if (isBusy) {
+  if (pendingConflict) {
+    showToast("Resolve the Google Drive conflict before renaming this file.");
+    return;
+  }
+  if (isBusy || isSwitchingDocument || isLoadingDriveDocument || isFolderPickerOpen) {
     showToast("Wait for the current Drive operation to finish before renaming this file.");
     return;
   }
@@ -475,6 +343,8 @@ function startDocumentRename() {
   input.value = currentDocumentTitle();
   input.setAttribute("aria-label", "Document name");
   isRenamingTitle = true;
+  updateSyncButton();
+  updateDriveCard();
   documentTitle.replaceChildren(input);
   input.focus();
   input.select();
@@ -486,8 +356,14 @@ function startDocumentRename() {
     try {
       if (save) await renameActiveDocument(input.value);
       else updateActiveDocumentUI();
+    } catch (error) {
+      setSyncStatus(errorMessage(error), "error");
+      showToast(errorMessage(error));
     } finally {
       isRenamingTitle = false;
+      updateDocumentInteractivity();
+      updateSyncButton();
+      updateDriveCard();
     }
   };
   input.addEventListener("keydown", (event) => {
@@ -503,7 +379,7 @@ function startDocumentRename() {
 }
 
 function updateSyncButton() {
-  syncButton.disabled = isBusy || !navigator.onLine;
+  syncButton.disabled = isBusy || isSwitchingDocument || isRenamingTitle || isFolderPickerOpen || Boolean(pendingConflict) || !navigator.onLine || !CLIENT_ID;
   document.querySelector("#sync-button-label")!.textContent = !accessToken
     ? "Sync now"
     : currentDraft.fileId ? "Sync now" : "Save to Drive";
@@ -524,24 +400,28 @@ function showToast(message: string) {
 
 function setBusy(busy: boolean) {
   isBusy = busy;
-  connectButton.disabled = busy || !CLIENT_ID;
-  syncButton.disabled = busy || !navigator.onLine;
-  chooseFolderButton.disabled = busy || !PICKER_CONFIGURED;
+  connectButton.disabled = busy || isSwitchingDocument || isRenamingTitle || isFolderPickerOpen || Boolean(pendingConflict && accessToken) || !CLIENT_ID || !navigator.onLine;
+  syncButton.disabled = busy || isSwitchingDocument || isRenamingTitle || isFolderPickerOpen || Boolean(pendingConflict) || !navigator.onLine || !CLIENT_ID;
+  chooseFolderButton.disabled = busy || isSwitchingDocument || isRenamingTitle || isFolderPickerOpen || isLatexCompiling || Boolean(pendingConflict) || !PICKER_CONFIGURED || !navigator.onLine;
   const buttonLabel = document.querySelector<HTMLSpanElement>("#connect-button-label");
   if (buttonLabel) buttonLabel.textContent = busy ? "Connecting…" : accessToken ? "Drive connected" : "Connect Drive";
+  connectButton.classList.toggle("connected-button", Boolean(accessToken));
   document.querySelector("#sync-button-label")!.textContent = busy ? "Syncing…" : accessToken && !currentDraft.fileId ? "Save to Drive" : "Sync now";
+  updateDocumentInteractivity();
 }
 
 function updateDriveCard() {
   const connected = Boolean(accessToken);
+  connectButton.disabled = isBusy || isSwitchingDocument || isRenamingTitle || isFolderPickerOpen || Boolean(pendingConflict && accessToken) || !CLIENT_ID || !navigator.onLine;
   document.querySelector("#drive-state-pill")!.textContent = connected ? "Connected" : "Not connected";
   document.querySelector("#drive-state-pill")!.className = `state-pill ${connected ? "connected" : "disconnected"}`;
   document.querySelector("#drive-card-copy")!.textContent = connected
     ? `This file syncs with your Google Drive. Folder: ${currentDraft.folderName ?? workspaceFolder?.name ?? APP_FOLDER_NAME}.`
     : "Connect to sync this file between your devices.";
   chooseFolderButton.classList.toggle("hidden", !connected);
-  chooseFolderButton.disabled = !PICKER_CONFIGURED || isBusy;
+  chooseFolderButton.disabled = !PICKER_CONFIGURED || !navigator.onLine || isBusy || isSwitchingDocument || isRenamingTitle || isFolderPickerOpen || isLatexCompiling || Boolean(pendingConflict);
   folderPickerNote.classList.toggle("hidden", !connected || PICKER_CONFIGURED);
+  updateSyncButton();
 }
 
 function updateCounts() {
@@ -560,7 +440,7 @@ function activateTab(mode: "write" | "preview") {
   editor.classList.toggle("hidden", isPreview);
   latexFilebar.classList.toggle("hidden", activeDocument.format !== "latex" || isPreview);
   if (activeDocument.format === "latex") {
-    const hasPdf = Boolean(currentPdfUrl);
+    const hasPdf = Boolean(currentPdfUrl && compiledLatexSource === currentDraft.content);
     preview.classList.toggle("hidden", !isPreview || hasPdf);
     pdfPreview.classList.toggle("hidden", !isPreview || !hasPdf);
     if (isPreview && !hasPdf) {
@@ -576,45 +456,30 @@ function activateTab(mode: "write" | "preview") {
 
 async function renderPreview() {
   if (activeDocument.format !== "markdown") return;
-  const html = await marked.parse(editor.value, { gfm: true, breaks: false });
+  const renderId = ++latestPreviewId;
+  const documentKey = activeDocument.key;
+  const source = currentDraft.content;
+  const html = await marked.parse(source, { gfm: true, breaks: false });
+  if (renderId !== latestPreviewId || documentKey !== activeDocument.key || !isPreview || source !== currentDraft.content) return;
   preview.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
 }
 
-function openDatabase(): Promise<IDBDatabase> {
-  if (databasePromise) return databasePromise;
-  databasePromise = new Promise((resolve, reject) => {
-    const request = indexedDB.open("paper-anywhere", 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore("drafts", { keyPath: "key" });
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Could not open local storage."));
-  });
-  return databasePromise;
-}
+const readDraft = (key: DocumentKey = activeDocument.key) => draftStore.read(key);
+const persistDraft = (draft: StoredDraft = currentDraft) => draftStore.save(draft);
 
-async function readDraft(key: DocumentDefinition["key"] = activeDocument.key): Promise<StoredDraft | null> {
-  const db = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const request = db.transaction("drafts", "readonly").objectStore("drafts").get(key);
-    request.onsuccess = () => resolve((request.result as StoredDraft | undefined) ?? null);
-    request.onerror = () => reject(request.error ?? new Error("Could not read the local draft."));
-  });
-}
-
-async function persistDraft() {
-  currentDraft.updatedAt = Date.now();
-  const db = await openDatabase();
-  return new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction("drafts", "readwrite");
-    transaction.objectStore("drafts").put(currentDraft);
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error ?? new Error("Could not save the local draft."));
-  });
+function saveDraftAndQueueSync(draft: StoredDraft = currentDraft) {
+  return persistDraft(draft)
+    .then(() => queueSync(draft.key))
+    .catch((error: unknown) => setSyncStatus(errorMessage(error), "error"));
 }
 
 function isLocallyDirty() {
   return currentDraft.content !== currentDraft.baselineContent;
+}
+
+function hasPendingDriveChanges(draft: StoredDraft = currentDraft, definition: DocumentDefinition = activeDocument) {
+  return draft.content !== draft.baselineContent
+    || (draft.fileName ?? definition.fileName) !== (draft.baselineFileName ?? definition.fileName);
 }
 
 function updateDocument(content: string) {
@@ -625,16 +490,11 @@ function updateDocument(content: string) {
   updateCounts();
 }
 
-function titleFromFileName(fileName: string) {
-  if (fileName === activeDocument.fileName) return activeDocument.title;
-  return fileName.replace(/\.(?:tex|md)$/i, "");
-}
-
 async function adoptRemote(file: DriveFile, content: string) {
   currentDraft.fileId = file.id;
   currentDraft.version = file.version ?? null;
   currentDraft.fileName = file.name ?? currentDocumentFileName();
-  currentDraft.title = titleFromFileName(currentDraft.fileName);
+  currentDraft.title = titleFromFileName(currentDraft.fileName, activeDocument);
   currentDraft.baselineFileName = currentDraft.fileName;
   currentDraft.content = content;
   currentDraft.baselineContent = content;
@@ -672,150 +532,6 @@ async function requestAccessToken(): Promise<string> {
   });
 }
 
-async function driveRequestAt<T>(url: string, init: RequestInit = {}): Promise<T> {
-  if (!accessToken) throw new Error("Connect Google Drive to sync this file.");
-  const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  const response = await fetch(url, { ...init, headers });
-  if (response.status === 401) {
-    accessToken = null;
-    setBusy(false);
-    throw new Error("Drive access expired. Connect Drive again to continue syncing.");
-  }
-  if (!response.ok) {
-    const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
-    throw new Error(body?.error?.message ?? `Google Drive returned ${response.status}.`);
-  }
-  return response.json() as Promise<T>;
-}
-
-async function driveRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  return driveRequestAt<T>(`https://www.googleapis.com/drive/v3${path}`, init);
-}
-
-async function driveUploadRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  return driveRequestAt<T>(`https://www.googleapis.com/upload/drive/v3${path}`, init);
-}
-
-async function findWorkspaceFolder(): Promise<DriveFile | null> {
-  const query = `name='${APP_FOLDER_NAME}' and mimeType='${APP_FOLDER_MIME_TYPE}' and appProperties has { key='${APP_PROPERTY_KEY}' and value='${APP_FOLDER_PROPERTY_VALUE}' } and trashed=false`;
-  const params = new URLSearchParams({
-    q: query,
-    pageSize: "5",
-    orderBy: "modifiedTime desc",
-    fields: "files(id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties)",
-  });
-  const result = await driveRequest<{ files?: DriveFile[] }>(`/files?${params}`);
-  return result.files?.[0] ?? null;
-}
-
-async function createWorkspaceFolder(): Promise<DriveFile> {
-  const metadata = {
-    name: APP_FOLDER_NAME,
-    mimeType: APP_FOLDER_MIME_TYPE,
-    appProperties: { [APP_PROPERTY_KEY]: APP_FOLDER_PROPERTY_VALUE },
-  };
-  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties" });
-  return driveRequest<DriveFile>(`/files?${params}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json; charset=UTF-8" },
-    body: JSON.stringify(metadata),
-  });
-}
-
-async function ensureWorkspaceFolder(): Promise<DriveFile> {
-  const found = await findWorkspaceFolder();
-  return found ?? createWorkspaceFolder();
-}
-
-async function findActiveDriveFile(): Promise<DriveFile | null> {
-  const query = `mimeType='${activeDocument.mimeType}' and appProperties has { key='${APP_PROPERTY_KEY}' and value='${activeDocument.propertyValue}' } and trashed=false`;
-  const params = new URLSearchParams({
-    q: query,
-    pageSize: "10",
-    orderBy: "modifiedTime desc",
-    fields: "files(id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties)",
-  });
-  const result = await driveRequest<{ files?: DriveFile[] }>(`/files?${params}`);
-  return result.files?.[0] ?? null;
-}
-
-async function assignFileToFolder(file: DriveFile, folder: DriveFile): Promise<DriveFile> {
-  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties" });
-  if (!file.parents?.includes(folder.id)) {
-    params.set("addParents", folder.id);
-    if (file.parents?.length) params.set("removeParents", file.parents.join(","));
-  }
-  const appProperties = { ...file.appProperties, [APP_FOLDER_ID_PROPERTY]: folder.id };
-  return driveRequest<DriveFile>(`/files/${encodeURIComponent(file.id)}?${params}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json; charset=UTF-8" },
-    body: JSON.stringify({ appProperties }),
-  });
-}
-
-async function getFile(fileId: string): Promise<DriveFile> {
-  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties" });
-  return driveRequest<DriveFile>(`/files/${encodeURIComponent(fileId)}?${params}`);
-}
-
-async function renameDriveFile(fileId: string, name: string): Promise<DriveFile> {
-  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties" });
-  return driveRequest<DriveFile>(`/files/${encodeURIComponent(fileId)}?${params}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json; charset=UTF-8" },
-    body: JSON.stringify({ name }),
-  });
-}
-
-async function getFolder(folderId: string): Promise<DriveFile> {
-  const folder = await getFile(folderId);
-  if (folder.mimeType !== APP_FOLDER_MIME_TYPE) throw new Error("The selected Google Drive folder is no longer available.");
-  return folder;
-}
-
-async function readFileContent(fileId: string): Promise<string> {
-  if (!accessToken) throw new Error("Connect Google Drive to read this file.");
-  const response = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (response.status === 401) {
-    accessToken = null;
-    setBusy(false);
-    throw new Error("Drive access expired. Connect Drive again to continue syncing.");
-  }
-  if (!response.ok) throw new Error(`Could not download the Drive file (${response.status}).`);
-  return response.text();
-}
-
-function multipartBody(metadata: Record<string, unknown>, content: string, contentMimeType: string) {
-  const boundary = `paper_anywhere_${crypto.randomUUID().replaceAll("-", "")}`;
-  const body = [
-    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n`,
-    `--${boundary}\r\nContent-Type: ${contentMimeType}; charset=UTF-8\r\n\r\n${content}\r\n`,
-    `--${boundary}--`,
-  ].join("");
-  return { boundary, body };
-}
-
-async function createDriveDocument(content: string, folder: DriveFile): Promise<DriveFile> {
-  const { boundary, body } = multipartBody({
-    name: currentDocumentFileName(),
-    mimeType: activeDocument.mimeType,
-    parents: [folder.id],
-    description: `${activeDocument.title} created by Paper Anywhere.`,
-    appProperties: {
-      [APP_PROPERTY_KEY]: activeDocument.propertyValue,
-      [APP_FOLDER_ID_PROPERTY]: folder.id,
-    },
-  }, content, activeDocument.mimeType);
-  return driveUploadRequest<DriveFile>("/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,version,webViewLink", {
-    method: "POST",
-    headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
-    body,
-  });
-}
-
 function loadGooglePicker(): Promise<void> {
   if (window.google?.picker && window.gapi) return Promise.resolve();
   if (pickerLibraryPromise) return pickerLibraryPromise;
@@ -843,17 +559,32 @@ function loadGooglePicker(): Promise<void> {
 }
 
 async function chooseDriveFolder(): Promise<void> {
-  if (!accessToken || !currentDraft.fileId) return;
+  if (!accessToken || !currentDraft.fileId || isBusy || isLatexCompiling || isSwitchingDocument || isRenamingTitle || isFolderPickerOpen || pendingConflict) return;
+  if (!navigator.onLine) {
+    showToast("Reconnect to the internet to change the Drive folder.");
+    return;
+  }
+  const targetDraft = currentDraft;
+  const targetFileId = targetDraft.fileId;
+  if (!targetFileId) return;
   if (!PICKER_CONFIGURED) {
     showToast("Add the Google Picker API key and project number to enable folder selection.");
     return;
   }
 
+  isFolderPickerOpen = true;
+  updateDriveCard();
   chooseFolderButton.disabled = true;
   try {
     await loadGooglePicker();
     const pickerApi = window.google?.picker;
     if (!pickerApi || !accessToken) throw new Error("Google Drive disconnected before the folder picker opened.");
+    if (currentDraft !== targetDraft) {
+      isFolderPickerOpen = false;
+      updateDriveCard();
+      showToast("The open document changed. Choose its Drive folder again.");
+      return;
+    }
     const folderView = new pickerApi.DocsView(pickerApi.ViewId.FOLDERS)
       .setIncludeFolders(true)
       .setSelectFolderEnabled(true);
@@ -864,7 +595,9 @@ async function chooseDriveFolder(): Promise<void> {
       .setAppId(GOOGLE_PROJECT_NUMBER)
       .setCallback((response) => {
         if (response.action !== pickerApi.Action.PICKED || !response.docs?.[0]) {
-          chooseFolderButton.disabled = !PICKER_CONFIGURED;
+          isFolderPickerOpen = false;
+          setBusy(false);
+          updateDriveCard();
           return;
         }
         const selected = response.docs[0];
@@ -876,48 +609,51 @@ async function chooseDriveFolder(): Promise<void> {
               throw new Error("Choose a Google Drive folder.");
             }
             const folder = { id: selected.id, name: selected.name, mimeType: APP_FOLDER_MIME_TYPE };
-            const file = await getFile(currentDraft.fileId!);
-            const movedFile = await assignFileToFolder(file, folder);
+            const file = await driveClient.getFile(targetFileId);
+            const movedFile = await driveClient.assignToFolder(file, folder);
             workspaceFolder = folder;
-            currentDraft.folderId = folder.id;
-            currentDraft.folderName = folder.name;
-            currentDraft.version = movedFile.version ?? currentDraft.version;
-            await persistDraft();
+            targetDraft.folderId = folder.id;
+            targetDraft.folderName = folder.name;
+            targetDraft.version = movedFile.version ?? targetDraft.version;
+            await persistDraft(targetDraft);
             setSyncStatus("Synced with Drive", "synced");
             showToast(`Folder changed to ${folder.name}.`);
           } catch (error) {
             setSyncStatus(errorMessage(error), "error");
             showToast(errorMessage(error));
           } finally {
+            isFolderPickerOpen = false;
             setBusy(false);
             updateDriveCard();
             updateSyncButton();
+            if (currentDraft === targetDraft && hasPendingDriveChanges(targetDraft)) queueSync(targetDraft.key);
           }
         })();
       })
       .build();
     picker.setVisible(true);
   } catch (error) {
-    chooseFolderButton.disabled = !PICKER_CONFIGURED;
+    isFolderPickerOpen = false;
+    setBusy(isBusy);
+    updateDriveCard();
     showToast(errorMessage(error));
   }
 }
 
-async function updateTestFile(fileId: string, content: string): Promise<DriveFile> {
-  await driveUploadRequest<DriveFile>(`/files/${encodeURIComponent(fileId)}?uploadType=media`, {
-    method: "PATCH",
-    headers: { "Content-Type": `${activeDocument.mimeType}; charset=UTF-8` },
-    body: content,
-  });
-  return getFile(fileId);
-}
-
 async function connectAndLoad() {
-  if (isBusy || isRenamingTitle) return;
+  if (isBusy || isRenamingTitle || isSwitchingDocument || isFolderPickerOpen) return;
+  if (pendingConflict && accessToken) return;
+  if (!navigator.onLine) {
+    showToast("Reconnect to the internet before connecting Google Drive.");
+    return;
+  }
   setBusy(true);
   setSyncStatus("Connecting to Google Drive…", "syncing");
   try {
     if (!accessToken) accessToken = await requestAccessToken();
+    isLoadingDriveDocument = true;
+    updateDocumentInteractivity();
+    await persistDraft();
     await initializeDriveFile();
     updateActiveDocumentUI();
     updateDriveCard();
@@ -927,14 +663,14 @@ async function connectAndLoad() {
     startRemoteChecks();
     showToast("Drive connected. This file will sync across your devices.");
   } catch (error) {
-    accessToken = null;
     setSyncStatus(errorMessage(error), "error");
     showToast(errorMessage(error));
   } finally {
+    isLoadingDriveDocument = false;
     setBusy(false);
     updateDriveCard();
     updateSyncButton();
-    if (accessToken && currentDraft.fileId && isLocallyDirty() && !pendingConflict && navigator.onLine) {
+    if (accessToken && currentDraft.fileId && hasPendingDriveChanges() && !pendingConflict && navigator.onLine) {
       void syncDocument();
     }
   }
@@ -942,19 +678,19 @@ async function connectAndLoad() {
 
 async function initializeDriveFile() {
   const stored = await readDraft();
-  let file = stored?.fileId ? await getFile(stored.fileId) : await findActiveDriveFile();
+  let file = stored?.fileId ? await driveClient.getFile(stored.fileId) : await driveClient.findDocument(activeDocument);
   let folder: DriveFile;
   if (file) {
     const savedFolderId = file.appProperties?.[APP_FOLDER_ID_PROPERTY];
     if (savedFolderId) {
-      folder = await getFolder(savedFolderId);
-      if (!file.parents?.includes(folder.id)) file = await assignFileToFolder(file, folder);
+      folder = await driveClient.getFolder(savedFolderId);
+      if (!file.parents?.includes(folder.id)) file = await driveClient.assignToFolder(file, folder);
     } else {
-      folder = await ensureWorkspaceFolder();
-      file = await assignFileToFolder(file, folder);
+      folder = await driveClient.ensureWorkspaceFolder();
+      file = await driveClient.assignToFolder(file, folder);
     }
   } else {
-    folder = stored?.folderId ? await getFolder(stored.folderId) : workspaceFolder ?? await ensureWorkspaceFolder();
+    folder = stored?.folderId ? await driveClient.getFolder(stored.folderId) : workspaceFolder ?? await driveClient.ensureWorkspaceFolder();
   }
   workspaceFolder = folder;
   currentDraft.folderId = folder.id;
@@ -965,12 +701,13 @@ async function initializeDriveFile() {
   }
 
   if (!file) {
-    const created = await createDriveDocument(currentDraft.content, folder);
+    const contentBeingCreated = currentDraft.content;
+    const created = await driveClient.createDocument(activeDocument, currentDocumentFileName(), contentBeingCreated, folder);
     currentDraft.fileId = created.id;
     currentDraft.version = created.version ?? null;
     currentDraft.fileName = created.name ?? currentDocumentFileName();
     currentDraft.baselineFileName = currentDraft.fileName;
-    currentDraft.baselineContent = currentDraft.content;
+    currentDraft.baselineContent = contentBeingCreated;
     await persistDraft();
     await updateDriveLink(created);
     setSyncStatus("Saved to Drive", "synced");
@@ -981,14 +718,14 @@ async function initializeDriveFile() {
   const localNameWasChanged = localFileName !== activeDocument.fileName;
   if (localNameWasChanged && file.name !== localFileName) {
     const previousVersion = file.version;
-    file = await renameDriveFile(file.id, localFileName);
+    file = await driveClient.renameFile(file.id, localFileName);
     currentDraft.version = file.version ?? currentDraft.version;
     currentDraft.fileName = localFileName;
-    currentDraft.title = stored?.title ?? titleFromFileName(localFileName);
+    currentDraft.title = stored?.title ?? titleFromFileName(localFileName, activeDocument);
     if (stored && stored.version === previousVersion) stored.version = file.version ?? stored.version;
   } else if (!localNameWasChanged && file.name && file.name !== activeDocument.fileName) {
     currentDraft.fileName = file.name;
-    currentDraft.title = titleFromFileName(file.name);
+    currentDraft.title = titleFromFileName(file.name, activeDocument);
     if (stored) {
       stored.fileName = file.name;
       stored.title = currentDraft.title;
@@ -1002,7 +739,7 @@ async function initializeDriveFile() {
     stored.baselineFileName = currentDraft.fileName;
   }
 
-  const remoteContent = await readFileContent(file.id);
+  const remoteContent = await driveClient.readContent(file.id);
   const hasSavedLocalEdits = Boolean(stored && stored.content !== stored.baselineContent);
   const belongsToThisFile = stored?.fileId === file.id;
   const remoteContentChanged = Boolean(stored && remoteContent !== stored.baselineContent);
@@ -1035,7 +772,7 @@ async function initializeDriveFile() {
 
 async function switchDocument(key: DocumentDefinition["key"]) {
   if (activeDocument.key === key) return;
-  if (isBusy || isLatexCompiling || isRenamingTitle) {
+  if (isBusy || isLatexCompiling || isRenamingTitle || isSwitchingDocument || isFolderPickerOpen) {
     showToast(isLatexCompiling
       ? "Wait for the LaTeX compile to finish, then switch documents."
       : isRenamingTitle
@@ -1043,103 +780,83 @@ async function switchDocument(key: DocumentDefinition["key"]) {
         : "Wait for the current Drive operation to finish, then switch documents.");
     return;
   }
-  await persistDraft();
-  activeDocument = DOCUMENTS[key];
-  currentDraft = await readDraft(key) ?? createDraft(activeDocument);
-  activeLatexFile = "source";
-  pendingConflict = null;
-  syncAlert.classList.add("hidden");
-  latestCompileId += 1;
-  isPreview = false;
-  editor.value = currentDraft.content;
-  editor.classList.remove("hidden");
-  previewTab.classList.remove("selected");
-  writeTab.classList.add("selected");
-  previewTab.setAttribute("aria-selected", "false");
-  writeTab.setAttribute("aria-selected", "true");
-  preview.classList.add("hidden");
-  preview.textContent = "";
-  pdfPreview.classList.add("hidden");
-  document.querySelector<HTMLButtonElement>("#open-drive-button")!.classList.add("hidden");
-  document.querySelector<HTMLElement>("#compile-status")!.classList.toggle("hidden", activeDocument.format !== "latex");
-  document.querySelector<HTMLElement>("#compile-status")!.textContent = activeDocument.format === "latex" ? "Ready to compile" : "";
-  updateCounts();
-  updateActiveDocumentUI();
-  setSyncStatus("Saved on this device", "local");
+  if (pendingConflict) {
+    showToast("Resolve the Google Drive conflict before switching documents.");
+    return;
+  }
 
-  if (accessToken && navigator.onLine) {
-    setBusy(true);
-    setSyncStatus("Loading from Google Drive…", "syncing");
-    try {
-      await initializeDriveFile();
-      updateActiveDocumentUI();
-    } catch (error) {
-      setSyncStatus(errorMessage(error), "error");
-      showToast(errorMessage(error));
-    } finally {
-      setBusy(false);
-      updateSyncButton();
-      updateDriveCard();
-      if (accessToken && currentDraft.fileId && isLocallyDirty() && !pendingConflict && navigator.onLine) {
-        void syncDocument();
+  isSwitchingDocument = true;
+  updateDocumentInteractivity();
+  updateDriveCard();
+  updateSyncButton();
+  window.clearTimeout(saveTimer);
+  saveTimer = undefined;
+  const previousDraft = currentDraft;
+  try {
+    await persistDraft(previousDraft);
+    if (accessToken && navigator.onLine && previousDraft.fileId && hasPendingDriveChanges(previousDraft)) {
+      await syncDocument(true);
+      if (pendingConflict) {
+        showToast("Resolve the Google Drive conflict before switching documents.");
+        return;
       }
     }
-  }
-}
 
-async function getLatexCompiler(): Promise<SiglumCompiler> {
-  if (compiler) return compiler;
-  if (compilerPromise) return compilerPromise;
-  compilerPromise = (async () => {
-    const runtime = await resolveRuntime();
-    const instance = new SiglumCompiler({
-      ...runtime,
-      workerUrl,
-      verbose: false,
-      onLog: (message) => {
-        compilerMessages.push(message);
-        if (compilerMessages.length > 200) compilerMessages.shift();
-      },
-      onProgress: (stage, detail) => {
-        document.querySelector<HTMLElement>("#compile-status")!.textContent = `${stage}: ${detail}`;
-      },
-    });
-    try {
-      await instance.init();
-      compiler = instance;
-      return instance;
-    } catch (error) {
-      instance.terminate();
-      throw error;
+    const nextDocument = DOCUMENTS[key];
+    const nextDraft = await readDraft(key) ?? createDraft(nextDocument);
+    activeDocument = nextDocument;
+    currentDraft = nextDraft;
+    activeLatexFile = "source";
+    pendingConflict = null;
+    syncAlert.classList.add("hidden");
+    latestCompileId += 1;
+    isPreview = false;
+    editor.value = currentDraft.content;
+    editor.classList.remove("hidden");
+    previewTab.classList.remove("selected");
+    writeTab.classList.add("selected");
+    previewTab.setAttribute("aria-selected", "false");
+    writeTab.setAttribute("aria-selected", "true");
+    preview.classList.add("hidden");
+    preview.textContent = "";
+    pdfPreview.classList.add("hidden");
+    document.querySelector<HTMLButtonElement>("#open-drive-button")!.classList.add("hidden");
+    document.querySelector<HTMLElement>("#compile-status")!.classList.toggle("hidden", activeDocument.format !== "latex");
+    document.querySelector<HTMLElement>("#compile-status")!.textContent = activeDocument.format === "latex" ? "Ready to compile" : "";
+    updateCounts();
+    updateActiveDocumentUI();
+    setSyncStatus("Saved on this device", "local");
+
+    if (accessToken && navigator.onLine) {
+      setBusy(true);
+      setSyncStatus("Loading from Google Drive…", "syncing");
+      isLoadingDriveDocument = true;
+      updateDocumentInteractivity();
+      try {
+        await initializeDriveFile();
+        updateActiveDocumentUI();
+      } catch (error) {
+        setSyncStatus(errorMessage(error), "error");
+        showToast(errorMessage(error));
+      } finally {
+        isLoadingDriveDocument = false;
+        setBusy(false);
+        updateSyncButton();
+        updateDriveCard();
+      }
     }
-  })().catch((error: unknown) => {
-    compilerPromise = null;
-    throw error;
-  });
-  return compilerPromise;
-}
-
-function prepareLatexProject(source: string) {
-  const additionalFiles: Record<string, string> = {};
-  const mainSource = source.replace(
-    /\\begin\{filecontents\*?\}\{([^}]+\.bib)\}([\s\S]*?)\\end\{filecontents\*?\}/gi,
-    (_environment, fileName: string, content: string) => {
-      additionalFiles[fileName] = content.replace(/^\r?\n/, "");
-      return "";
-    },
-  );
-  return { mainSource, additionalFiles };
-}
-
-function addCachedPackageAliases(engine: SiglumCompiler, projectFiles: Record<string, string | Uint8Array>) {
-  const aliases = { ...projectFiles };
-  const cachedFiles = engine.ctanFetcher.getCachedFiles();
-  const packageFilePattern = /\.(?:sty|cls|bst|cfg|def|fd|tex|bib)$/i;
-  for (const [path, content] of Object.entries(cachedFiles)) {
-    const fileName = path.split(/[\\/]/).at(-1);
-    if (fileName && packageFilePattern.test(fileName) && !(fileName in aliases)) aliases[fileName] = content;
+  } catch (error) {
+    setSyncStatus(errorMessage(error), "error");
+    showToast(errorMessage(error));
+  } finally {
+    isSwitchingDocument = false;
+    updateDocumentInteractivity();
+    updateDriveCard();
+    updateSyncButton();
+    if (accessToken && navigator.onLine && currentDraft.fileId && hasPendingDriveChanges() && !pendingConflict) {
+      queueSync(currentDraft.key);
+    }
   }
-  return aliases;
 }
 
 async function compileLatex() {
@@ -1148,29 +865,22 @@ async function compileLatex() {
   const documentKey = activeDocument.key;
   const source = currentDraft.content;
   isLatexCompiling = true;
-  compilerMessages = [];
+  updateDocumentInteractivity();
   const compileStatus = document.querySelector<HTMLElement>("#compile-status")!;
   compileButton.disabled = true;
   compileButton.querySelector("span")!.textContent = "Compiling…";
   compileStatus.classList.remove("hidden");
   compileStatus.textContent = navigator.onLine ? "Starting the LaTeX engine…" : "Compiling with cached TeX packages…";
   try {
-    const engine = await getLatexCompiler();
-    const project = prepareLatexProject(source);
-    const compileOptions = {
-      engine: detectEngine(source),
-      mainFile: currentDocumentFileName(),
-      additionalFiles: project.additionalFiles,
-    };
-    let result: CompileResult = await engine.compile(project.mainSource, compileOptions);
-    for (let attempt = 0; !result.success && attempt < 2; attempt += 1) {
-      const missingPackage = /(?:LaTeX Error: File .* not found|File .* not found|I can't find file)/i.test(`${result.error}\n${result.log ?? ""}`);
-      if (!missingPackage) break;
-      const additionalFiles = addCachedPackageAliases(engine, project.additionalFiles);
-      if (Object.keys(additionalFiles).length === Object.keys(project.additionalFiles).length) break;
-      compilerMessages.push(`Retrying with ${Object.keys(additionalFiles).length - Object.keys(project.additionalFiles).length} cached package files available to the document.`);
-      result = await engine.compile(project.mainSource, { ...compileOptions, additionalFiles });
-    }
+    const { result, messages } = await latexWorkspace.compile(
+      source,
+      currentDocumentFileName(),
+      (stage, detail) => {
+        if (compileId === latestCompileId && activeDocument.key === documentKey) {
+          compileStatus.textContent = `${stage}: ${detail}`;
+        }
+      },
+    );
     if (compileId !== latestCompileId || activeDocument.key !== documentKey) return;
     if (currentDraft.content !== source) {
       compileStatus.textContent = "Source changed during compile; compile again.";
@@ -1179,9 +889,10 @@ async function compileLatex() {
     if (!result.success) {
       if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
       currentPdfUrl = null;
+      compiledLatexSource = null;
       pdfPreview.removeAttribute("src");
       downloadPdfButton.classList.add("hidden");
-      const details = compilerMessages.filter((message) => /CTAN|TEXLIVE|bundle fetch|package/i.test(message)).slice(-24).join("\n");
+      const details = messages.filter((message) => /CTAN|TEXLIVE|bundle fetch|package/i.test(message)).slice(-24).join("\n");
       preview.textContent = `${result.error}\n\n${result.log ?? ""}${details ? `\n\nPackage loading details:\n${details}` : ""}`;
       preview.classList.remove("hidden");
       pdfPreview.classList.add("hidden");
@@ -1191,6 +902,7 @@ async function compileLatex() {
     }
     if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
     currentPdfUrl = URL.createObjectURL(new Blob([result.pdf], { type: "application/pdf" }));
+    compiledLatexSource = source;
     pdfPreview.src = currentPdfUrl;
     downloadPdfButton.classList.remove("hidden");
     compileStatus.textContent = result.cached ? "PDF ready · cached result" : "PDF ready";
@@ -1198,6 +910,10 @@ async function compileLatex() {
   } catch (error) {
     if (compileId !== latestCompileId || activeDocument.key !== documentKey) return;
     const message = errorMessage(error);
+    if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
+    currentPdfUrl = null;
+    compiledLatexSource = null;
+    downloadPdfButton.classList.add("hidden");
     preview.textContent = `${message}\n\nThe first compile needs an internet connection to fetch the TeX engine and required packages. Try again online, then cached packages can be used offline.`;
     preview.classList.remove("hidden");
     pdfPreview.classList.add("hidden");
@@ -1206,49 +922,53 @@ async function compileLatex() {
   } finally {
     if (compileId === latestCompileId) {
       isLatexCompiling = false;
-      compileButton.disabled = false;
+      updateDocumentInteractivity();
       compileButton.querySelector("span")!.textContent = "Compile PDF";
     }
   }
 }
 
-async function syncDocument() {
-  if (!accessToken || !currentDraft.fileId || !navigator.onLine || isBusy || isRenamingTitle) return;
-  if (pendingConflict) return;
+async function syncDocument(allowDuringSwitch = false): Promise<boolean> {
+  if (!accessToken || !currentDraft.fileId || !navigator.onLine || isBusy || isRenamingTitle || isFolderPickerOpen || (isSwitchingDocument && !allowDuringSwitch)) return false;
+  if (pendingConflict) return false;
   let editsArrivedDuringUpload = false;
+  let didSync = false;
   setBusy(true);
   setSyncStatus("Checking Google Drive…", "syncing");
   try {
-    let latest = await getFile(currentDraft.fileId);
+    let latest = await driveClient.getFile(currentDraft.fileId);
     const baselineFileName = currentDraft.baselineFileName ?? activeDocument.fileName;
     const localFileName = currentDocumentFileName();
     const localNameChanged = localFileName !== baselineFileName;
     let documentNameChanged = false;
+    let documentContentChanged = false;
 
     if (currentDraft.version && latest.version && currentDraft.version !== latest.version) {
-      const remoteContent = await readFileContent(currentDraft.fileId);
+      const remoteContent = await driveClient.readContent(currentDraft.fileId);
       const remoteContentChanged = remoteContent !== currentDraft.baselineContent;
       if (isLocallyDirty() && remoteContentChanged) {
         showConflict(remoteContent, latest.version, "Drive changed on another device while this browser also has edits.");
-        return;
+        return false;
       }
       if (isLocallyDirty()) {
         currentDraft.version = latest.version;
         currentDraft.baselineFileName = latest.name ?? baselineFileName;
         if (!localNameChanged && latest.name) {
           currentDraft.fileName = latest.name;
-          currentDraft.title = titleFromFileName(latest.name);
+          currentDraft.title = titleFromFileName(latest.name, activeDocument);
           documentNameChanged = true;
         }
         updateDocument(currentDraft.content);
         await persistDraft();
       } else {
+        const previousContent = currentDraft.content;
         const previousTitle = currentDocumentTitle();
         const previousFileName = currentDocumentFileName();
         await adoptRemote(latest, remoteContent);
+        documentContentChanged = currentDraft.content !== previousContent;
         documentNameChanged = currentDocumentTitle() !== previousTitle || currentDocumentFileName() !== previousFileName;
         if (localNameChanged) {
-          currentDraft.title = titleFromFileName(localFileName);
+          currentDraft.title = titleFromFileName(localFileName, activeDocument);
           currentDraft.fileName = localFileName;
           documentNameChanged = true;
         }
@@ -1256,7 +976,7 @@ async function syncDocument() {
     }
 
     if (latest.name !== currentDocumentFileName()) {
-      latest = await renameDriveFile(currentDraft.fileId, currentDocumentFileName());
+      latest = await driveClient.renameFile(currentDraft.fileId, currentDocumentFileName());
       currentDraft.version = latest.version ?? currentDraft.version;
       currentDraft.fileName = latest.name ?? currentDocumentFileName();
       currentDraft.baselineFileName = currentDraft.fileName;
@@ -1269,7 +989,7 @@ async function syncDocument() {
 
     if (isLocallyDirty()) {
       const contentBeingSynced = currentDraft.content;
-      const updated = await updateTestFile(currentDraft.fileId, contentBeingSynced);
+      const updated = await driveClient.updateDocument(currentDraft.fileId, contentBeingSynced, activeDocument.mimeType);
       currentDraft.version = updated.version ?? latest.version ?? null;
       currentDraft.baselineContent = contentBeingSynced;
       currentDraft.baselineFileName = currentDocumentFileName();
@@ -1281,29 +1001,38 @@ async function syncDocument() {
       await persistDraft();
       setSyncStatus("Synced with Drive", "synced");
     }
-    if (documentNameChanged) updateActiveDocumentUI();
+    if (documentNameChanged || documentContentChanged) updateActiveDocumentUI();
+    didSync = true;
   } catch (error) {
     setSyncStatus(errorMessage(error), "error");
   } finally {
     setBusy(false);
     updateSyncButton();
     if (editsArrivedDuringUpload && accessToken && currentDraft.fileId && !pendingConflict && navigator.onLine) {
-      queueSync();
+      queueSync(currentDraft.key);
     }
   }
+  return didSync;
 }
 
-function queueSync() {
-  if (!accessToken || !currentDraft.fileId || !navigator.onLine) return;
+function queueSync(key: DocumentKey = activeDocument.key) {
+  if (!accessToken || !navigator.onLine || pendingConflict) return;
+  if (key !== activeDocument.key || isSwitchingDocument) return;
+  if (!currentDraft.fileId) return;
   setSyncStatus("Changes saved on this device · waiting to sync", "local");
   window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => void syncDocument(), 1000);
+  saveTimer = window.setTimeout(() => {
+    if (activeDocument.key !== key) {
+      return;
+    }
+    void syncDocument();
+  }, 1000);
 }
 
 function startRemoteChecks() {
   window.clearInterval(remoteCheckTimer);
   remoteCheckTimer = window.setInterval(() => {
-    if (!document.hidden && navigator.onLine && accessToken && !isBusy) {
+    if (!document.hidden && navigator.onLine && accessToken && !isBusy && !isFolderPickerOpen) {
       if (currentDraft.fileId) void syncDocument();
       else void connectAndLoad();
     }
@@ -1322,23 +1051,46 @@ function errorMessage(error: unknown) {
 }
 
 async function useDriveVersion() {
-  if (!pendingConflict || !currentDraft.fileId) return;
-  const file = await getFile(currentDraft.fileId);
-  const content = file.version === pendingConflict.version ? pendingConflict.content : await readFileContent(file.id);
-  await adoptRemote(file, content);
-  updateActiveDocumentUI();
-  await updateDriveLink(file);
-  setSyncStatus("Using the Drive version", "synced");
-  showToast("Updated this device with the Drive version.");
+  if (!pendingConflict || !currentDraft.fileId || isBusy) return;
+  isResolvingConflict = true;
+  updateDocumentInteractivity();
+  setBusy(true);
+  try {
+    const file = await driveClient.getFile(currentDraft.fileId);
+    const content = file.version === pendingConflict.version ? pendingConflict.content : await driveClient.readContent(file.id);
+    await adoptRemote(file, content);
+    updateActiveDocumentUI();
+    await updateDriveLink(file);
+    setSyncStatus("Using the Drive version", "synced");
+    showToast("Updated this device with the Drive version.");
+  } catch (error) {
+    setSyncStatus(errorMessage(error), "error");
+    showToast(errorMessage(error));
+  } finally {
+    setBusy(false);
+    isResolvingConflict = false;
+    updateDocumentInteractivity();
+  }
 }
 
 async function keepLocalVersion() {
-  if (!pendingConflict || !currentDraft.fileId) return;
-  currentDraft.version = pendingConflict.version;
-  pendingConflict = null;
-  syncAlert.classList.add("hidden");
-  await persistDraft();
-  await syncDocument();
+  if (!pendingConflict || !currentDraft.fileId || isBusy) return;
+  setBusy(true);
+  try {
+    currentDraft.version = pendingConflict.version;
+    await persistDraft();
+    pendingConflict = null;
+    syncAlert.classList.add("hidden");
+    updateDriveCard();
+    updateSyncButton();
+    setBusy(false);
+    await syncDocument();
+  } catch (error) {
+    setSyncStatus(errorMessage(error), "error");
+    showToast(errorMessage(error));
+  } finally {
+    if (isBusy) setBusy(false);
+  }
 }
 
 function setOnlineState() {
@@ -1363,6 +1115,7 @@ editor.addEventListener("input", () => {
   if (activeDocument.format === "latex") {
     if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
     currentPdfUrl = null;
+    compiledLatexSource = null;
     pdfPreview.removeAttribute("src");
     pdfPreview.classList.add("hidden");
     downloadPdfButton.classList.add("hidden");
@@ -1372,7 +1125,7 @@ editor.addEventListener("input", () => {
       preview.classList.remove("hidden");
     }
   }
-  void persistDraft().then(queueSync).catch((error) => setSyncStatus(errorMessage(error), "error"));
+  void saveDraftAndQueueSync(currentDraft);
   if (isPreview && activeDocument.format === "markdown") void renderPreview();
 });
 writeTab.addEventListener("click", () => activateTab("write"));
@@ -1401,7 +1154,7 @@ templateSelect.addEventListener("change", () => {
   currentDraft.templateId = templateId;
   activeLatexFile = "source";
   updateDocument(LATEX_TEMPLATES[templateId].content);
-  void persistDraft().then(queueSync).catch((error) => setSyncStatus(errorMessage(error), "error"));
+  void saveDraftAndQueueSync(currentDraft);
   if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
   currentPdfUrl = null;
   pdfPreview.removeAttribute("src");
@@ -1420,7 +1173,7 @@ document.querySelector("#download-button")!.addEventListener("click", () => {
   anchor.href = url;
   anchor.download = fileName;
   anchor.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 downloadPdfButton.addEventListener("click", () => {
   if (!currentPdfUrl) return;
@@ -1430,11 +1183,15 @@ downloadPdfButton.addEventListener("click", () => {
   anchor.click();
 });
 document.querySelector("#copy-markdown-button")!.addEventListener("click", async () => {
-  await navigator.clipboard.writeText(editor.value);
   const label = activeDocument.format === "latex"
     ? activeLatexFile === "bibliography" ? "BibTeX bibliography" : "LaTeX source"
     : "Markdown source";
-  showToast(`${label} copied to clipboard.`);
+  try {
+    await navigator.clipboard.writeText(editor.value);
+    showToast(`${label} copied to clipboard.`);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "Clipboard access was blocked. Select the text to copy it manually.");
+  }
 });
 document.querySelector("#account-button")!.addEventListener("click", () => {
   if (accessToken && currentDraft.fileId) void syncDocument();
@@ -1465,8 +1222,13 @@ async function boot() {
     connectButton.title = "Add VITE_GOOGLE_CLIENT_ID to .env.local to connect Drive";
   }
   try {
-    const saved = await readDraft();
-    if (saved) currentDraft = saved;
+    const [savedMarkdown, savedLatex] = await Promise.all([
+      readDraft("markdown-sync-test"),
+      readDraft("research-paper"),
+    ]);
+    if (savedMarkdown) currentDraft = savedMarkdown;
+    sidebarTitles["markdown-sync-test"] = sidebarTitleFor("markdown-sync-test", savedMarkdown);
+    sidebarTitles["research-paper"] = sidebarTitleFor("research-paper", savedLatex);
     editor.value = currentDraft.content;
     updateCounts();
     setSyncStatus("Saved on this device", "local");
