@@ -158,6 +158,9 @@ type StoredDraft = {
   baselineContent: string;
   fileId: string | null;
   version: string | null;
+  title?: string;
+  fileName?: string;
+  baselineFileName?: string | null;
   folderId?: string | null;
   folderName?: string | null;
   templateId?: LatexTemplateId;
@@ -200,8 +203,8 @@ app.innerHTML = `
         <div class="sidebar-heading">YOUR WORKSPACE <button class="icon-button subtle" aria-label="More workspace options" title="More options" type="button"><svg viewBox="0 0 20 20"><circle cx="4" cy="10" r="1.4"/><circle cx="10" cy="10" r="1.4"/><circle cx="16" cy="10" r="1.4"/></svg></button></div>
         <button class="workspace-switcher" type="button"><span class="workspace-avatar">P</span><span class="workspace-name-wrap"><strong>Personal workspace</strong><small>Private to you</small></span><svg class="chevron" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button>
         <div class="nav-section-label">FILES</div>
-        <button class="file-nav active" id="markdown-nav" type="button"><span class="file-type-icon markdown-icon">M↓</span><span>Markdown sync test</span><span class="file-nav-dot"></span></button>
-        <button class="file-nav" id="latex-nav" type="button"><span class="file-type-icon latex-icon">T<sub>E</sub>X</span><span>Research paper</span><span class="file-nav-dot"></span></button>
+        <button class="file-nav active" id="markdown-nav" type="button"><span class="file-type-icon markdown-icon" aria-hidden="true">MD</span><span>Markdown</span><span class="file-nav-dot"></span></button>
+        <button class="file-nav" id="latex-nav" type="button"><span class="file-type-icon latex-icon" aria-hidden="true">TEX</span><span>Research paper</span><span class="file-nav-dot"></span></button>
         <button class="new-file-button" type="button" disabled title="More document types are coming soon"><span>＋</span> New document <span class="soon-label">SOON</span></button>
         <div class="sidebar-spacer"></div>
 
@@ -222,7 +225,7 @@ app.innerHTML = `
         <div class="document-heading">
           <div class="document-title-group">
             <div class="eyebrow" id="document-eyebrow">FIRST STEP · DRIVE SYNC</div>
-            <h1 id="document-title">Markdown sync test</h1>
+            <h1 id="document-title" tabindex="0" title="Double-click to rename">Markdown sync test</h1>
             <div class="document-meta"><span class="markdown-label" id="document-format"><span class="markdown-glyph">M↓</span> Markdown</span><span class="meta-separator">·</span><span id="save-label">Local draft</span></div>
           </div>
           <div class="document-actions">
@@ -253,6 +256,10 @@ app.innerHTML = `
             </div>
             <div class="editor-tools"><span class="compile-status hidden" id="compile-status" role="status"></span><span class="keyboard-hint" id="editor-kind">MARKDOWN</span><button id="copy-markdown-button" class="icon-button" type="button" aria-label="Copy source" title="Copy source"><svg viewBox="0 0 20 20"><rect x="7" y="6" width="9" height="11" rx="1.5"/><path d="M12 4V3H4v10h1"/></svg></button></div>
           </div>
+          <div class="latex-filebar hidden" id="latex-filebar" role="tablist" aria-label="LaTeX project files">
+            <button class="latex-file-tab selected" id="latex-source-file-tab" type="button" role="tab" aria-selected="true">Research Paper.tex</button>
+            <button class="latex-file-tab" id="latex-bib-file-tab" type="button" role="tab" aria-selected="false">references.bib</button>
+          </div>
           <div class="editor-body">
             <textarea id="editor" spellcheck="true" aria-label="Markdown source" autocapitalize="sentences"></textarea>
             <article class="markdown-preview hidden" id="preview" aria-label="Markdown preview"></article>
@@ -269,10 +276,14 @@ app.innerHTML = `
 `;
 
 const editor = document.querySelector<HTMLTextAreaElement>("#editor")!;
+const documentTitle = document.querySelector<HTMLHeadingElement>("#document-title")!;
 const preview = document.querySelector<HTMLElement>("#preview")!;
 const pdfPreview = document.querySelector<HTMLIFrameElement>("#pdf-preview")!;
 const writeTab = document.querySelector<HTMLButtonElement>("#write-tab")!;
 const previewTab = document.querySelector<HTMLButtonElement>("#preview-tab")!;
+const latexFilebar = document.querySelector<HTMLElement>("#latex-filebar")!;
+const latexSourceFileTab = document.querySelector<HTMLButtonElement>("#latex-source-file-tab")!;
+const latexBibFileTab = document.querySelector<HTMLButtonElement>("#latex-bib-file-tab")!;
 const connectButton = document.querySelector<HTMLButtonElement>("#connect-button")!;
 const syncButton = document.querySelector<HTMLButtonElement>("#sync-button")!;
 const compileButton = document.querySelector<HTMLButtonElement>("#compile-button")!;
@@ -289,11 +300,13 @@ const toast = document.querySelector<HTMLElement>("#toast")!;
 let accessToken: string | null = null;
 let activeDocument = DOCUMENTS["markdown-sync-test"];
 let currentDraft: StoredDraft = createDraft(activeDocument);
+let activeLatexFile: "source" | "bibliography" = "source";
 let pendingConflict: PendingConflict | null = null;
 let saveTimer: number | undefined;
 let remoteCheckTimer: number | undefined;
 let isBusy = false;
 let isPreview = false;
+let isRenamingTitle = false;
 let toastTimer: number | undefined;
 let databasePromise: Promise<IDBDatabase> | null = null;
 let pickerLibraryPromise: Promise<void> | null = null;
@@ -315,6 +328,9 @@ function createDraft(document: DocumentDefinition): StoredDraft {
     baselineContent: document.defaultContent,
     fileId: null,
     version: null,
+    title: document.title,
+    fileName: document.fileName,
+    baselineFileName: document.fileName,
     folderId: null,
     folderName: null,
     templateId: document.format === "latex" ? "ieee" : undefined,
@@ -322,25 +338,67 @@ function createDraft(document: DocumentDefinition): StoredDraft {
   };
 }
 
+function currentDocumentTitle() {
+  return currentDraft.title ?? activeDocument.title;
+}
+
+function currentDocumentFileName() {
+  return currentDraft.fileName ?? activeDocument.fileName;
+}
+
+const EMBEDDED_BIBLIOGRAPHY = /(\\begin\{filecontents\*?\}\{([^}]+\.bib)\})([\s\S]*?)(\\end\{filecontents\*?\})/i;
+
+function extractEmbeddedBibliography(source: string) {
+  const match = EMBEDDED_BIBLIOGRAPHY.exec(source);
+  return match ? match[3].replace(/^\r?\n/, "").replace(/\r?\n$/, "") : "";
+}
+
+function replaceEmbeddedBibliography(source: string, content: string) {
+  const match = EMBEDDED_BIBLIOGRAPHY.exec(source);
+  const normalizedContent = content.replace(/^\r?\n/, "").replace(/\r?\n+$/, "");
+  if (!match) {
+    return `\\begin{filecontents*}{references.bib}\n${normalizedContent}\n\\end{filecontents*}\n\n${source}`;
+  }
+  const replacement = `${match[1]}\n${normalizedContent}\n${match[4]}`;
+  return `${source.slice(0, match.index)}${replacement}${source.slice(match.index + match[0].length)}`;
+}
+
+function selectLatexFile(file: "source" | "bibliography") {
+  if (activeDocument.format !== "latex") return;
+  activeLatexFile = file;
+  editor.value = file === "source" ? currentDraft.content : extractEmbeddedBibliography(currentDraft.content);
+  updateCounts();
+  updateActiveDocumentUI();
+  editor.focus();
+}
+
 function updateActiveDocumentUI() {
   const isLatex = activeDocument.format === "latex";
-  document.querySelector("#breadcrumb-document-title")!.textContent = activeDocument.title;
-  document.querySelector("#document-title")!.textContent = activeDocument.title;
+  const isBibliography = isLatex && activeLatexFile === "bibliography";
+  document.querySelector("#breadcrumb-document-title")!.textContent = currentDocumentTitle();
+  documentTitle.textContent = currentDocumentTitle();
+  documentTitle.setAttribute("aria-label", `${currentDocumentTitle()}. Double-click to rename.`);
   document.querySelector("#document-eyebrow")!.textContent = isLatex ? "OFFLINE LATEX WORKSPACE" : "FIRST STEP · DRIVE SYNC";
-  document.querySelector("#document-format")!.textContent = isLatex ? "LaTeX source" : "Markdown";
-  document.querySelector("#editor-kind")!.textContent = isLatex ? "LATEX" : "MARKDOWN";
-  editor.setAttribute("aria-label", `${isLatex ? "LaTeX" : "Markdown"} source`);
-  document.querySelector("#editor-card")!.setAttribute("aria-label", `${isLatex ? "LaTeX" : "Markdown"} editor`);
-  document.querySelector("#download-label")!.textContent = `Download ${isLatex ? ".tex" : ".md"}`;
-  document.querySelector("#copy-markdown-button")!.setAttribute("aria-label", `Copy ${isLatex ? "LaTeX" : "Markdown"} source`);
-  document.querySelector("#copy-markdown-button")!.setAttribute("title", `Copy ${isLatex ? "LaTeX" : "Markdown"} source`);
+  document.querySelector("#document-format")!.textContent = isBibliography ? "BibTeX bibliography" : isLatex ? "LaTeX source" : "Markdown";
+  document.querySelector("#editor-kind")!.textContent = isBibliography ? "BIBTEX" : isLatex ? "LATEX" : "MARKDOWN";
+  editor.setAttribute("aria-label", isBibliography ? "BibTeX source" : `${isLatex ? "LaTeX" : "Markdown"} source`);
+  document.querySelector("#editor-card")!.setAttribute("aria-label", isBibliography ? "BibTeX editor" : `${isLatex ? "LaTeX" : "Markdown"} editor`);
+  document.querySelector("#download-label")!.textContent = `Download ${isBibliography ? ".bib" : isLatex ? ".tex" : ".md"}`;
+  document.querySelector("#copy-markdown-button")!.setAttribute("aria-label", `Copy ${isBibliography ? "BibTeX" : isLatex ? "LaTeX" : "Markdown"} ${isBibliography ? "file" : "source"}`);
+  document.querySelector("#copy-markdown-button")!.setAttribute("title", `Copy ${isBibliography ? "BibTeX" : isLatex ? "LaTeX" : "Markdown"} ${isBibliography ? "file" : "source"}`);
   document.querySelector("#workspace-tip")!.innerHTML = isLatex
-    ? "<strong>Write and compile locally.</strong> First compile downloads the TeX engine and packages. Paste Google Scholar BibTeX into the <code>references.bib</code> block; cached projects can compile offline."
+    ? "<strong>Write and compile locally.</strong> Edit citations in the <code>references.bib</code> tab; they sync with the paper file. Cached projects can compile offline."
     : "<strong>Write anywhere.</strong> Documents save locally and sync with Google Drive when connected.";
   document.querySelector("#markdown-nav")!.classList.toggle("active", !isLatex);
   document.querySelector("#latex-nav")!.classList.toggle("active", isLatex);
   templateControl.classList.toggle("hidden", !isLatex);
   compileButton.classList.toggle("hidden", !isLatex);
+  latexFilebar.classList.toggle("hidden", !isLatex || isPreview);
+  latexSourceFileTab.textContent = currentDocumentFileName();
+  latexSourceFileTab.classList.toggle("selected", activeLatexFile === "source");
+  latexSourceFileTab.setAttribute("aria-selected", String(activeLatexFile === "source"));
+  latexBibFileTab.classList.toggle("selected", activeLatexFile === "bibliography");
+  latexBibFileTab.setAttribute("aria-selected", String(activeLatexFile === "bibliography"));
   downloadPdfButton.classList.toggle("hidden", !isLatex || !currentPdfUrl);
   templateSelect.value = currentDraft.templateId ?? "ieee";
   preview.classList.toggle("hidden", !isPreview || isLatex);
@@ -352,6 +410,96 @@ function updateActiveDocumentUI() {
   }
   updateSyncButton();
   updateDriveCard();
+}
+
+async function renameActiveDocument(input: string) {
+  const extension = activeDocument.format === "latex" ? ".tex" : ".md";
+  const title = input.trim()
+    .replace(/\.(?:tex|md)$/i, "")
+    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, " ")
+    .replace(/\s+/g, " ")
+    .slice(0, 100)
+    .trim();
+  if (!title || title === currentDocumentTitle()) {
+    updateActiveDocumentUI();
+    return;
+  }
+
+  const previousTitle = currentDocumentTitle();
+  const previousFileName = currentDocumentFileName();
+  const fileName = `${title}${extension}`;
+  currentDraft.title = title;
+  currentDraft.fileName = fileName;
+  updateActiveDocumentUI();
+  await persistDraft();
+
+  if (!accessToken || !currentDraft.fileId || !navigator.onLine) {
+    setSyncStatus("Name saved on this device", "local");
+    return;
+  }
+
+  setBusy(true);
+  setSyncStatus("Renaming in Google Drive…", "syncing");
+  try {
+    const renamed = await renameDriveFile(currentDraft.fileId, fileName);
+    currentDraft.version = renamed.version ?? currentDraft.version;
+    currentDraft.fileName = renamed.name ?? fileName;
+    currentDraft.baselineFileName = currentDraft.fileName;
+    await persistDraft();
+    setSyncStatus("Renamed in Google Drive", "synced");
+  } catch (error) {
+    currentDraft.title = previousTitle;
+    currentDraft.fileName = previousFileName;
+    await persistDraft();
+    updateActiveDocumentUI();
+    setSyncStatus(errorMessage(error), "error");
+    showToast(errorMessage(error));
+  } finally {
+    setBusy(false);
+    updateDriveCard();
+    updateSyncButton();
+    if (isLocallyDirty() && accessToken && navigator.onLine) queueSync();
+  }
+}
+
+function startDocumentRename() {
+  if (documentTitle.querySelector("input")) return;
+  if (isBusy) {
+    showToast("Wait for the current Drive operation to finish before renaming this file.");
+    return;
+  }
+  const input = document.createElement("input");
+  input.className = "document-title-input";
+  input.type = "text";
+  input.maxLength = 120;
+  input.value = currentDocumentTitle();
+  input.setAttribute("aria-label", "Document name");
+  isRenamingTitle = true;
+  documentTitle.replaceChildren(input);
+  input.focus();
+  input.select();
+
+  let finished = false;
+  const finish = async (save: boolean) => {
+    if (finished) return;
+    finished = true;
+    try {
+      if (save) await renameActiveDocument(input.value);
+      else updateActiveDocumentUI();
+    } finally {
+      isRenamingTitle = false;
+    }
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void finish(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      void finish(false);
+    }
+  });
+  input.addEventListener("blur", () => void finish(true));
 }
 
 function updateSyncButton() {
@@ -410,6 +558,7 @@ function activateTab(mode: "write" | "preview") {
   writeTab.setAttribute("aria-selected", String(!isPreview));
   previewTab.setAttribute("aria-selected", String(isPreview));
   editor.classList.toggle("hidden", isPreview);
+  latexFilebar.classList.toggle("hidden", activeDocument.format !== "latex" || isPreview);
   if (activeDocument.format === "latex") {
     const hasPdf = Boolean(currentPdfUrl);
     preview.classList.toggle("hidden", !isPreview || hasPdf);
@@ -470,13 +619,23 @@ function isLocallyDirty() {
 
 function updateDocument(content: string) {
   currentDraft.content = content;
-  editor.value = content;
+  editor.value = activeDocument.format === "latex" && activeLatexFile === "bibliography"
+    ? extractEmbeddedBibliography(content)
+    : content;
   updateCounts();
+}
+
+function titleFromFileName(fileName: string) {
+  if (fileName === activeDocument.fileName) return activeDocument.title;
+  return fileName.replace(/\.(?:tex|md)$/i, "");
 }
 
 async function adoptRemote(file: DriveFile, content: string) {
   currentDraft.fileId = file.id;
   currentDraft.version = file.version ?? null;
+  currentDraft.fileName = file.name ?? currentDocumentFileName();
+  currentDraft.title = titleFromFileName(currentDraft.fileName);
+  currentDraft.baselineFileName = currentDraft.fileName;
   currentDraft.content = content;
   currentDraft.baselineContent = content;
   updateDocument(content);
@@ -570,7 +729,7 @@ async function ensureWorkspaceFolder(): Promise<DriveFile> {
 }
 
 async function findActiveDriveFile(): Promise<DriveFile | null> {
-  const query = `name='${activeDocument.fileName}' and mimeType='${activeDocument.mimeType}' and appProperties has { key='${APP_PROPERTY_KEY}' and value='${activeDocument.propertyValue}' } and trashed=false`;
+  const query = `mimeType='${activeDocument.mimeType}' and appProperties has { key='${APP_PROPERTY_KEY}' and value='${activeDocument.propertyValue}' } and trashed=false`;
   const params = new URLSearchParams({
     q: query,
     pageSize: "10",
@@ -598,6 +757,15 @@ async function assignFileToFolder(file: DriveFile, folder: DriveFile): Promise<D
 async function getFile(fileId: string): Promise<DriveFile> {
   const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties" });
   return driveRequest<DriveFile>(`/files/${encodeURIComponent(fileId)}?${params}`);
+}
+
+async function renameDriveFile(fileId: string, name: string): Promise<DriveFile> {
+  const params = new URLSearchParams({ fields: "id,name,mimeType,modifiedTime,version,webViewLink,parents,appProperties" });
+  return driveRequest<DriveFile>(`/files/${encodeURIComponent(fileId)}?${params}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json; charset=UTF-8" },
+    body: JSON.stringify({ name }),
+  });
 }
 
 async function getFolder(folderId: string): Promise<DriveFile> {
@@ -632,7 +800,7 @@ function multipartBody(metadata: Record<string, unknown>, content: string, conte
 
 async function createDriveDocument(content: string, folder: DriveFile): Promise<DriveFile> {
   const { boundary, body } = multipartBody({
-    name: activeDocument.fileName,
+    name: currentDocumentFileName(),
     mimeType: activeDocument.mimeType,
     parents: [folder.id],
     description: `${activeDocument.title} created by Paper Anywhere.`,
@@ -745,12 +913,13 @@ async function updateTestFile(fileId: string, content: string): Promise<DriveFil
 }
 
 async function connectAndLoad() {
-  if (isBusy) return;
+  if (isBusy || isRenamingTitle) return;
   setBusy(true);
   setSyncStatus("Connecting to Google Drive…", "syncing");
   try {
     if (!accessToken) accessToken = await requestAccessToken();
     await initializeDriveFile();
+    updateActiveDocumentUI();
     updateDriveCard();
     connectButton.classList.add("connected-button");
     connectButton.innerHTML = `<span class="button-icon"><svg viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg></span><span id="connect-button-label">Drive connected</span>`;
@@ -799,6 +968,8 @@ async function initializeDriveFile() {
     const created = await createDriveDocument(currentDraft.content, folder);
     currentDraft.fileId = created.id;
     currentDraft.version = created.version ?? null;
+    currentDraft.fileName = created.name ?? currentDocumentFileName();
+    currentDraft.baselineFileName = currentDraft.fileName;
     currentDraft.baselineContent = currentDraft.content;
     await persistDraft();
     await updateDriveLink(created);
@@ -806,11 +977,38 @@ async function initializeDriveFile() {
     return;
   }
 
+  const localFileName = stored?.fileName ?? currentDocumentFileName();
+  const localNameWasChanged = localFileName !== activeDocument.fileName;
+  if (localNameWasChanged && file.name !== localFileName) {
+    const previousVersion = file.version;
+    file = await renameDriveFile(file.id, localFileName);
+    currentDraft.version = file.version ?? currentDraft.version;
+    currentDraft.fileName = localFileName;
+    currentDraft.title = stored?.title ?? titleFromFileName(localFileName);
+    if (stored && stored.version === previousVersion) stored.version = file.version ?? stored.version;
+  } else if (!localNameWasChanged && file.name && file.name !== activeDocument.fileName) {
+    currentDraft.fileName = file.name;
+    currentDraft.title = titleFromFileName(file.name);
+    if (stored) {
+      stored.fileName = file.name;
+      stored.title = currentDraft.title;
+    }
+  }
+  currentDraft.fileName = file.name ?? currentDocumentFileName();
+  currentDraft.baselineFileName = currentDraft.fileName;
+  if (stored) {
+    stored.fileName = currentDraft.fileName;
+    stored.title = currentDraft.title;
+    stored.baselineFileName = currentDraft.fileName;
+  }
+
   const remoteContent = await readFileContent(file.id);
   const hasSavedLocalEdits = Boolean(stored && stored.content !== stored.baselineContent);
   const belongsToThisFile = stored?.fileId === file.id;
+  const remoteContentChanged = Boolean(stored && remoteContent !== stored.baselineContent);
+  const remoteVersionChanged = stored?.version !== file.version;
 
-  if (hasSavedLocalEdits && (!belongsToThisFile || stored?.version !== file.version)) {
+  if (hasSavedLocalEdits && (!belongsToThisFile || (remoteVersionChanged && remoteContentChanged))) {
     currentDraft = stored!;
     currentDraft.fileId = file.id;
     currentDraft.version = file.version ?? null;
@@ -818,7 +1016,7 @@ async function initializeDriveFile() {
     await persistDraft();
     showConflict(remoteContent, file.version ?? "", belongsToThisFile
       ? "Drive has a newer version than the one you edited offline."
-      : "This browser has a local draft and Drive has a file with the same workspace name.");
+      : "This browser has local edits and Drive has a copy of this file.");
   } else if (hasSavedLocalEdits && belongsToThisFile) {
     currentDraft = stored!;
     currentDraft.fileId = file.id;
@@ -837,15 +1035,18 @@ async function initializeDriveFile() {
 
 async function switchDocument(key: DocumentDefinition["key"]) {
   if (activeDocument.key === key) return;
-  if (isBusy || isLatexCompiling) {
+  if (isBusy || isLatexCompiling || isRenamingTitle) {
     showToast(isLatexCompiling
       ? "Wait for the LaTeX compile to finish, then switch documents."
-      : "Wait for the current Drive operation to finish, then switch documents.");
+      : isRenamingTitle
+        ? "Finish renaming this document before switching files."
+        : "Wait for the current Drive operation to finish, then switch documents.");
     return;
   }
   await persistDraft();
   activeDocument = DOCUMENTS[key];
   currentDraft = await readDraft(key) ?? createDraft(activeDocument);
+  activeLatexFile = "source";
   pendingConflict = null;
   syncAlert.classList.add("hidden");
   latestCompileId += 1;
@@ -945,7 +1146,7 @@ async function compileLatex() {
   if (activeDocument.format !== "latex" || isLatexCompiling) return;
   const compileId = ++latestCompileId;
   const documentKey = activeDocument.key;
-  const source = editor.value;
+  const source = currentDraft.content;
   isLatexCompiling = true;
   compilerMessages = [];
   const compileStatus = document.querySelector<HTMLElement>("#compile-status")!;
@@ -958,7 +1159,7 @@ async function compileLatex() {
     const project = prepareLatexProject(source);
     const compileOptions = {
       engine: detectEngine(source),
-      mainFile: activeDocument.fileName,
+      mainFile: currentDocumentFileName(),
       additionalFiles: project.additionalFiles,
     };
     let result: CompileResult = await engine.compile(project.mainSource, compileOptions);
@@ -971,7 +1172,7 @@ async function compileLatex() {
       result = await engine.compile(project.mainSource, { ...compileOptions, additionalFiles });
     }
     if (compileId !== latestCompileId || activeDocument.key !== documentKey) return;
-    if (editor.value !== source) {
+    if (currentDraft.content !== source) {
       compileStatus.textContent = "Source changed during compile; compile again.";
       return;
     }
@@ -1012,22 +1213,58 @@ async function compileLatex() {
 }
 
 async function syncDocument() {
-  if (!accessToken || !currentDraft.fileId || !navigator.onLine || isBusy) return;
+  if (!accessToken || !currentDraft.fileId || !navigator.onLine || isBusy || isRenamingTitle) return;
   if (pendingConflict) return;
   let editsArrivedDuringUpload = false;
   setBusy(true);
   setSyncStatus("Checking Google Drive…", "syncing");
   try {
-    const latest = await getFile(currentDraft.fileId);
+    let latest = await getFile(currentDraft.fileId);
+    const baselineFileName = currentDraft.baselineFileName ?? activeDocument.fileName;
+    const localFileName = currentDocumentFileName();
+    const localNameChanged = localFileName !== baselineFileName;
+    let documentNameChanged = false;
+
     if (currentDraft.version && latest.version && currentDraft.version !== latest.version) {
       const remoteContent = await readFileContent(currentDraft.fileId);
-      if (isLocallyDirty()) {
+      const remoteContentChanged = remoteContent !== currentDraft.baselineContent;
+      if (isLocallyDirty() && remoteContentChanged) {
         showConflict(remoteContent, latest.version, "Drive changed on another device while this browser also has edits.");
         return;
       }
-      await adoptRemote(latest, remoteContent);
-      setSyncStatus("Updated from Drive", "synced");
-      return;
+      if (isLocallyDirty()) {
+        currentDraft.version = latest.version;
+        currentDraft.baselineFileName = latest.name ?? baselineFileName;
+        if (!localNameChanged && latest.name) {
+          currentDraft.fileName = latest.name;
+          currentDraft.title = titleFromFileName(latest.name);
+          documentNameChanged = true;
+        }
+        updateDocument(currentDraft.content);
+        await persistDraft();
+      } else {
+        const previousTitle = currentDocumentTitle();
+        const previousFileName = currentDocumentFileName();
+        await adoptRemote(latest, remoteContent);
+        documentNameChanged = currentDocumentTitle() !== previousTitle || currentDocumentFileName() !== previousFileName;
+        if (localNameChanged) {
+          currentDraft.title = titleFromFileName(localFileName);
+          currentDraft.fileName = localFileName;
+          documentNameChanged = true;
+        }
+      }
+    }
+
+    if (latest.name !== currentDocumentFileName()) {
+      latest = await renameDriveFile(currentDraft.fileId, currentDocumentFileName());
+      currentDraft.version = latest.version ?? currentDraft.version;
+      currentDraft.fileName = latest.name ?? currentDocumentFileName();
+      currentDraft.baselineFileName = currentDraft.fileName;
+      documentNameChanged = true;
+      await persistDraft();
+    } else {
+      currentDraft.version = latest.version ?? currentDraft.version;
+      currentDraft.baselineFileName = latest.name ?? currentDocumentFileName();
     }
 
     if (isLocallyDirty()) {
@@ -1035,6 +1272,7 @@ async function syncDocument() {
       const updated = await updateTestFile(currentDraft.fileId, contentBeingSynced);
       currentDraft.version = updated.version ?? latest.version ?? null;
       currentDraft.baselineContent = contentBeingSynced;
+      currentDraft.baselineFileName = currentDocumentFileName();
       editsArrivedDuringUpload = currentDraft.content !== contentBeingSynced;
       await persistDraft();
       setSyncStatus("Synced with Drive", "synced");
@@ -1043,6 +1281,7 @@ async function syncDocument() {
       await persistDraft();
       setSyncStatus("Synced with Drive", "synced");
     }
+    if (documentNameChanged) updateActiveDocumentUI();
   } catch (error) {
     setSyncStatus(errorMessage(error), "error");
   } finally {
@@ -1087,6 +1326,7 @@ async function useDriveVersion() {
   const file = await getFile(currentDraft.fileId);
   const content = file.version === pendingConflict.version ? pendingConflict.content : await readFileContent(file.id);
   await adoptRemote(file, content);
+  updateActiveDocumentUI();
   await updateDriveLink(file);
   setSyncStatus("Using the Drive version", "synced");
   showToast("Updated this device with the Drive version.");
@@ -1116,8 +1356,10 @@ function setOnlineState() {
 }
 
 editor.addEventListener("input", () => {
-  updateDocument(editor.value);
-  updateCounts();
+  const content = activeDocument.format === "latex" && activeLatexFile === "bibliography"
+    ? replaceEmbeddedBibliography(currentDraft.content, editor.value)
+    : editor.value;
+  updateDocument(content);
   if (activeDocument.format === "latex") {
     if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
     currentPdfUrl = null;
@@ -1135,6 +1377,15 @@ editor.addEventListener("input", () => {
 });
 writeTab.addEventListener("click", () => activateTab("write"));
 previewTab.addEventListener("click", () => activateTab("preview"));
+latexSourceFileTab.addEventListener("click", () => selectLatexFile("source"));
+latexBibFileTab.addEventListener("click", () => selectLatexFile("bibliography"));
+documentTitle.addEventListener("dblclick", startDocumentRename);
+documentTitle.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target === documentTitle) {
+    event.preventDefault();
+    startDocumentRename();
+  }
+});
 document.querySelector("#markdown-nav")!.addEventListener("click", () => void switchDocument("markdown-sync-test"));
 document.querySelector("#latex-nav")!.addEventListener("click", () => void switchDocument("research-paper"));
 connectButton.addEventListener("click", () => void connectAndLoad());
@@ -1148,6 +1399,7 @@ templateSelect.addEventListener("change", () => {
     return;
   }
   currentDraft.templateId = templateId;
+  activeLatexFile = "source";
   updateDocument(LATEX_TEMPLATES[templateId].content);
   void persistDraft().then(queueSync).catch((error) => setSyncStatus(errorMessage(error), "error"));
   if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
@@ -1160,10 +1412,13 @@ templateSelect.addEventListener("change", () => {
 document.querySelector("#use-drive-button")!.addEventListener("click", () => void useDriveVersion());
 document.querySelector("#keep-local-button")!.addEventListener("click", () => void keepLocalVersion());
 document.querySelector("#download-button")!.addEventListener("click", () => {
-  const url = URL.createObjectURL(new Blob([editor.value], { type: `${activeDocument.mimeType};charset=utf-8` }));
+  const isBibFile = activeDocument.format === "latex" && activeLatexFile === "bibliography";
+  const content = isBibFile ? editor.value : currentDraft.content;
+  const fileName = isBibFile ? "references.bib" : currentDocumentFileName();
+  const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = activeDocument.fileName;
+  anchor.download = fileName;
   anchor.click();
   URL.revokeObjectURL(url);
 });
@@ -1171,12 +1426,15 @@ downloadPdfButton.addEventListener("click", () => {
   if (!currentPdfUrl) return;
   const anchor = document.createElement("a");
   anchor.href = currentPdfUrl;
-  anchor.download = activeDocument.fileName.replace(/\.tex$/i, ".pdf");
+  anchor.download = currentDocumentFileName().replace(/\.tex$/i, ".pdf");
   anchor.click();
 });
 document.querySelector("#copy-markdown-button")!.addEventListener("click", async () => {
   await navigator.clipboard.writeText(editor.value);
-  showToast(`${activeDocument.format === "latex" ? "LaTeX" : "Markdown"} source copied to clipboard.`);
+  const label = activeDocument.format === "latex"
+    ? activeLatexFile === "bibliography" ? "BibTeX bibliography" : "LaTeX source"
+    : "Markdown source";
+  showToast(`${label} copied to clipboard.`);
 });
 document.querySelector("#account-button")!.addEventListener("click", () => {
   if (accessToken && currentDraft.fileId) void syncDocument();

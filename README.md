@@ -23,7 +23,7 @@ The browser app uses Google Identity Services, Google Picker, and the Drive API 
 
 Choose **Research paper** in the sidebar to edit a `.tex` draft locally. The template picker includes IEEE conference (`IEEEtran`) and ACM conference (`acmart`) starters. **Compile PDF** runs pdfLaTeX and BibTeX in the browser using the [Siglum WebAssembly engine](https://github.com/SiglumProject/siglum); the PDF can be previewed and downloaded. Connect Drive while the LaTeX document is active to create and sync its own `Research Paper.tex` file.
 
-The starters include a `references.bib` block at the top of the `.tex` file. Copy a BibTeX citation from Google Scholar and paste it into that block, replacing or adding to the sample entry. The compiler makes that bibliography available to BibTeX. This first version supports the standard BibTeX workflow; multi-file projects and Biber are later steps.
+The editor has tabs for `Research Paper.tex` and `references.bib`. The bibliography stays embedded in the synced `.tex` file, and the compiler makes it available to BibTeX. Copy a citation from Google Scholar and paste it into the bibliography tab. Double-click the document title to rename the paper; the Drive file name follows the new title. This first version supports the standard BibTeX workflow; multi-file projects and Biber are later steps.
 
 The first compile on each device needs an internet connection to download the engine and any required TeX packages. The engine and packages are cached in that browser for later offline compiles. A package used for the first time must be downloaded while online, and each device builds its own cache.
 

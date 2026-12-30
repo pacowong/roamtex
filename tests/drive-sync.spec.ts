@@ -67,7 +67,7 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       : { id: "markdown-test-file", name: "Paper Anywhere - Markdown Sync Test.md", mimeType: "text/markdown", property: "markdown-sync-pilot-v1", mediaType: "text/markdown" };
     const file = {
       id: document.id,
-      name: document.name,
+      name: drive.fileName ?? document.name,
       mimeType: document.mimeType,
       version: String(drive.version),
       modifiedTime: "2026-12-30T00:00:00Z",
@@ -132,6 +132,12 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
     }
     if (path === `/files/${document.id}` && request.method() === "PATCH" && request.headers()["content-type"]?.startsWith("application/json")) {
       const metadata = JSON.parse(request.postData() ?? "{}") as { appProperties?: { paperAnywhereFolderId?: string } };
+      if ("name" in metadata) {
+        drive.fileName = (metadata as { name: string }).name;
+        drive.version += 1;
+        await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ...file, name: drive.fileName, version: String(drive.version) }) });
+        return;
+      }
       drive.folderId = url.searchParams.get("addParents") ?? metadata.appProperties?.paperAnywhereFolderId ?? drive.folderId ?? "paper-anywhere-folder";
       drive.fileInFolder = true;
       drive.version += 1;
@@ -203,7 +209,40 @@ test("creates and syncs the LaTeX source as a separate Drive file", async ({ pag
 
   await editor.fill(`${await editor.inputValue()}\n% Shared paper draft`);
   await expect.poll(() => drive.content).toContain("% Shared paper draft");
+  await page.getByRole("tab", { name: "references.bib" }).click();
+  const bibliography = page.getByRole("textbox", { name: "BibTeX source" });
+  await bibliography.fill("@article{scholar2025,\n  author = {Scholar, Sam},\n  title = {A Copied Citation},\n  journal = {Example Journal},\n  year = {2025}\n}");
+  await expect.poll(() => drive.content).toContain("scholar2025");
+
+  await page.locator("#document-title").dblclick();
+  const titleInput = page.getByRole("textbox", { name: "Document name" });
+  await titleInput.fill("Field Experiments");
+  await titleInput.press("Enter");
+  await expect(page.locator("#document-title")).toHaveText("Field Experiments");
+  await expect.poll(() => drive.fileName).toBe("Field Experiments.tex");
   await expect(page.locator("#save-label")).toHaveText("Synced with Drive");
+});
+
+test("renames a document from its title and loads that name on another device", async ({ page, browser }) => {
+  const drive: FakeDrive = { content: "# Shared notes", version: 2 };
+  await installGoogleMocks(page, drive);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect Drive" }).click();
+
+  const secondPage = await browser.newPage();
+  await installGoogleMocks(secondPage, drive);
+  await secondPage.goto("/");
+  await secondPage.getByRole("button", { name: "Connect Drive" }).click();
+  await expect(secondPage.locator("#document-title")).toHaveText("Markdown sync test");
+
+  await page.locator("#document-title").dblclick();
+  const titleInput = page.getByRole("textbox", { name: "Document name" });
+  await titleInput.fill("Field Notes");
+  await titleInput.press("Enter");
+  await expect(page.locator("#document-title")).toHaveText("Field Notes");
+  await expect.poll(() => drive.fileName).toBe("Field Notes.md");
+  await secondPage.getByRole("button", { name: "Sync now" }).click();
+  await expect(secondPage.locator("#document-title")).toHaveText("Field Notes");
 });
 
 test("moves the earlier root test file into the dedicated workspace folder", async ({ page }) => {
