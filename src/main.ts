@@ -234,8 +234,41 @@ function currentDocumentFileName() {
 
 function renderDocumentList() {
   fileList.replaceChildren();
-  for (const definition of documentRegistry.values()) {
-    const draft = definition.key === currentDraft.key ? currentDraft : draftsByKey.get(definition.key) ?? null;
+  const entries = [...documentRegistry.values()].map((definition) => ({
+    definition,
+    draft: definition.key === currentDraft.key ? currentDraft : draftsByKey.get(definition.key) ?? null,
+  }));
+  const titleGroups = new Map<string, typeof entries>();
+  for (const entry of entries) {
+    const title = sidebarTitleFor(entry.definition.key, entry.draft);
+    const groupKey = title.trim().toLocaleLowerCase();
+    const group = titleGroups.get(groupKey) ?? [];
+    group.push(entry);
+    titleGroups.set(groupKey, group);
+  }
+  const labels = new Map<string, string>();
+  for (const group of titleGroups.values()) {
+    if (group.length === 1) {
+      labels.set(group[0].definition.key, sidebarTitleFor(group[0].definition.key, group[0].draft));
+      continue;
+    }
+    const formatGroups = new Map<DocumentFormat, typeof group>();
+    for (const entry of group) {
+      const sameFormat = formatGroups.get(entry.definition.format) ?? [];
+      sameFormat.push(entry);
+      formatGroups.set(entry.definition.format, sameFormat);
+    }
+    for (const [format, sameFormat] of formatGroups) {
+      const formatLabel = format === "latex" ? "LaTeX" : "Markdown";
+      const ordered = [...sameFormat].sort((left, right) => left.definition.key.localeCompare(right.definition.key));
+      for (const [index, entry] of ordered.entries()) {
+        const suffix = sameFormat.length > 1 ? ` · ${formatLabel} ${index + 1}` : ` · ${formatLabel}`;
+        labels.set(entry.definition.key, `${sidebarTitleFor(entry.definition.key, entry.draft)}${suffix}`);
+      }
+    }
+  }
+
+  for (const { definition, draft } of entries) {
     const isMarkdownDefault = definition.key === "markdown-sync-test";
     const isLatexDefault = definition.key === "research-paper";
     const button = document.createElement("button");
@@ -249,7 +282,8 @@ function renderDocumentList() {
     icon.textContent = definition.format === "latex" ? "TEX" : "MD";
     const title = document.createElement("span");
     title.id = isMarkdownDefault ? "markdown-nav-title" : isLatexDefault ? "latex-nav-title" : `document-title-${definition.key}`;
-    title.textContent = sidebarTitleFor(definition.key, draft);
+    title.textContent = labels.get(definition.key) ?? sidebarTitleFor(definition.key, draft);
+    button.title = title.textContent;
     const dot = document.createElement("span");
     dot.className = "file-nav-dot";
     button.append(icon, title, dot);

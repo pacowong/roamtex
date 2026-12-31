@@ -354,6 +354,29 @@ test("keeps multiple LaTeX papers and their bibliographies separate across reloa
   await expect(page.getByRole("textbox", { name: "BibTeX source" })).not.toHaveValue(/beta2026/);
 });
 
+test("distinguishes same-title documents in the Files navigation", async ({ page }) => {
+  await page.goto("/");
+  const createDocument = async (format: "latex" | "markdown") => {
+    await page.getByRole("button", { name: "New document" }).click();
+    await page.locator("#new-document-name").fill("Duplicate Title");
+    await page.locator("#new-document-format").selectOption(format);
+    await page.getByRole("button", { name: "Create document" }).click();
+  };
+
+  await createDocument("latex");
+  await createDocument("latex");
+  await createDocument("markdown");
+
+  const duplicateLabels = await page.locator(".file-nav")
+    .filter({ hasText: "Duplicate Title" })
+    .evaluateAll((buttons) => buttons.map((button) => button.querySelector("span:nth-child(2)")?.textContent ?? ""));
+  expect(duplicateLabels.sort()).toEqual([
+    "Duplicate Title · LaTeX 1",
+    "Duplicate Title · LaTeX 2",
+    "Duplicate Title · Markdown",
+  ]);
+});
+
 test("creates a separate Drive file for a new paper with its own bibliography", async ({ page }) => {
   const drive: FakeDrive = { content: "# Existing notes", version: 1 };
   await installGoogleMocks(page, drive);
