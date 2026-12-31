@@ -1,5 +1,6 @@
 import { detectEngine, SiglumCompiler, resolveRuntime } from "@siglum/engine";
 import type { CompileResult } from "@siglum/engine/compiler";
+import type { LatexProjectFiles } from "./document-model";
 
 export type LatexCompileOutput = {
   result: CompileResult;
@@ -8,16 +9,19 @@ export type LatexCompileOutput = {
 
 type ProgressHandler = (stage: string, detail: string) => void;
 
-function prepareProject(source: string) {
+function prepareProject(source: string, projectFiles: LatexProjectFiles) {
   const additionalFiles: Record<string, string> = {};
+  const files: Record<string, string | Uint8Array> = Object.fromEntries(
+    Object.entries(projectFiles).map(([path, file]) => [path, file.data]),
+  );
   const mainSource = source.replace(
     /\\begin\{filecontents\*?\}\{([^}]+\.bib)\}([\s\S]*?)\\end\{filecontents\*?\}/gi,
     (_environment, fileName: string, content: string) => {
-      additionalFiles[fileName] = content.replace(/^\r?\n/, "");
+      if (!(fileName in files)) additionalFiles[fileName] = content.replace(/^\r?\n/, "");
       return "";
     },
   );
-  return { mainSource, additionalFiles };
+  return { mainSource, additionalFiles: { ...additionalFiles, ...files } };
 }
 
 function addCachedPackageAliases(engine: SiglumCompiler, projectFiles: Record<string, string | Uint8Array>) {
@@ -42,12 +46,12 @@ export class LatexWorkspace {
     this.workerUrl = workerUrl;
   }
 
-  async compile(source: string, mainFile: string, onProgress: ProgressHandler): Promise<LatexCompileOutput> {
+  async compile(source: string, mainFile: string, projectFiles: LatexProjectFiles, onProgress: ProgressHandler): Promise<LatexCompileOutput> {
     this.compilerMessages = [];
     this.progressHandler = onProgress;
     try {
       const engine = await this.getCompiler();
-      const project = prepareProject(source);
+      const project = prepareProject(source, projectFiles);
       const compileOptions = {
         engine: detectEngine(source),
         mainFile,

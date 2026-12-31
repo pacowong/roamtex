@@ -30,6 +30,20 @@ import { GoogleDriveClient } from "./google-drive";
 import { renderLineDiff } from "./conflict-review";
 import { LatexWorkspace } from "./latex-workspace";
 import { parseLatexOutline, type LatexOutlineHeading } from "./latex-outline";
+import {
+  cloneProjectFiles,
+  createProjectArchive,
+  createProjectFile,
+  fetchArxivProject,
+  importLatexArchive,
+  isEditableProjectFile,
+  mimeTypeForPath,
+  openProjectArchive,
+  projectFileText,
+  projectFilesEqual,
+  safeProjectPath,
+  titleFromLatexSource,
+} from "./latex-project";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() ?? "";
 const PICKER_API_KEY = import.meta.env.VITE_GOOGLE_API_KEY?.trim() ?? "";
@@ -42,6 +56,9 @@ const APP_FOLDER_PROPERTY_VALUE = "workspace-folder-v1";
 const APP_PROPERTY_KEY = "paperAnywhereWorkspace";
 const APP_FOLDER_ID_PROPERTY = "paperAnywhereFolderId";
 const DOCUMENT_KEY_PROPERTY = "paperAnywhereDocumentKey";
+const PROJECT_ARCHIVE_PROPERTY_KEY = "paperAnywhereProjectArchive";
+const PROJECT_ARCHIVE_PROPERTY_VALUE = "latex-project-v1";
+const MAIN_FILE_PATH_PROPERTY_KEY = "paperAnywhereMainFilePath";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
@@ -108,6 +125,7 @@ app.innerHTML = `
           <div class="document-actions">
             <label class="template-control hidden" id="template-control"><span>Template</span><select id="template-select" aria-label="LaTeX template"><option value="ieee">IEEE Conference</option><option value="acm">ACM Conference</option></select></label>
             <button class="button button-dark hidden" id="compile-button" type="button"><svg viewBox="0 0 20 20"><path d="M5 3.5h6l4 4V17H5z"/><path d="M11 3.5V8h4m-7 4h4m-4 2.5h4"/></svg><span>Compile PDF</span></button>
+            <button class="button button-outline hidden" id="import-arxiv-button" type="button">Import arXiv</button>
             <button class="button button-outline" id="sync-button" type="button" disabled><svg viewBox="0 0 20 20"><path d="M16 8a6 6 0 0 0-10.9-2L3 8m0-4v4h4M4 12a6 6 0 0 0 10.9 2L17 12m0 4v-4h-4"/></svg><span id="sync-button-label">Sync now</span></button>
             <button class="button button-outline hidden" id="download-pdf-button" type="button"><svg viewBox="0 0 20 20"><path d="M10 3v9m0 0 3-3m-3 3L7 9M4 14v2h12v-2"/></svg><span>Download PDF</span></button>
             <button class="button button-accent" id="download-button" type="button"><svg viewBox="0 0 20 20"><path d="M10 3v9m0 0 3-3m-3 3L7 9M4 14v2h12v-2"/></svg><span id="download-label">Download .md</span></button>
@@ -132,6 +150,7 @@ app.innerHTML = `
               <button class="icon-button" id="close-conflict-dialog" type="button" aria-label="Close conflict review">×</button>
             </div>
             <p class="conflict-dialog-intro">Both versions are compared with the last version synced on this device. Edit the resolved text below, then save it back to Drive.</p>
+            <p class="conflict-project-note hidden" id="conflict-project-note"></p>
             <div class="conflict-diff-grid">
               <section class="conflict-diff-panel" aria-labelledby="conflict-local-heading">
                 <h3 id="conflict-local-heading">This device</h3>
@@ -152,6 +171,20 @@ app.innerHTML = `
           </div>
         </dialog>
 
+      <dialog class="new-document-dialog import-arxiv-dialog" id="import-arxiv-dialog" aria-labelledby="import-arxiv-heading">
+        <form id="import-arxiv-form">
+          <h2 id="import-arxiv-heading">Import an arXiv paper</h2>
+          <p>Paste an arXiv abstract, HTML, or source link. RoamTeX downloads the LaTeX source and project assets into a new paper.</p>
+          <label for="arxiv-url">arXiv link</label>
+          <input id="arxiv-url" name="url" type="url" placeholder="https://arxiv.org/abs/1706.03762" required>
+          <p class="import-arxiv-status hidden" id="import-arxiv-status" role="status"></p>
+          <div class="new-document-actions">
+            <button class="button button-outline" id="cancel-arxiv-import" type="button">Cancel</button>
+            <button class="button button-dark" id="submit-arxiv-import" type="submit">Import paper</button>
+          </div>
+        </form>
+      </dialog>
+
         <div class="editor-workspace" id="editor-workspace">
           <nav class="latex-outline hidden" id="latex-outline" aria-label="LaTeX section outline">
             <div class="latex-outline-heading"><h2>Outline</h2><span id="latex-outline-count"></span></div>
@@ -168,7 +201,16 @@ app.innerHTML = `
             <div class="latex-filebar hidden" id="latex-filebar" role="tablist" aria-label="LaTeX project files">
               <button class="latex-file-tab selected" id="latex-source-file-tab" type="button" role="tab" aria-selected="true">Research Paper.tex</button>
               <button class="latex-file-tab" id="latex-bib-file-tab" type="button" role="tab" aria-selected="false">references.bib</button>
+              <div class="additional-project-files" id="additional-project-files"></div>
+              <div class="latex-file-actions">
+                <button class="project-action-button" id="add-project-files-button" type="button" title="Upload project files">＋ Files</button>
+                <button class="project-action-button" id="add-project-folder-button" type="button" title="Upload a folder with its relative paths">＋ Folder</button>
+                <button class="project-action-button" id="import-project-archive-button" type="button" title="Import a ZIP or tar.gz LaTeX project">Import project</button>
+              </div>
             </div>
+            <input class="hidden" id="project-files-input" type="file" multiple aria-label="Upload LaTeX project files">
+            <input class="hidden" id="project-folder-input" type="file" multiple webkitdirectory aria-label="Upload a LaTeX project folder">
+            <input class="hidden" id="project-archive-input" type="file" accept=".zip,.tar,.gz,.tgz,.tar.gz" aria-label="Import a LaTeX project archive">
             <div class="editor-body">
               <textarea id="editor" spellcheck="true" aria-label="Markdown source" autocapitalize="sentences"></textarea>
               <article class="markdown-preview hidden" id="preview" aria-label="Markdown preview"></article>
@@ -198,12 +240,22 @@ const previewTab = document.querySelector<HTMLButtonElement>("#preview-tab")!;
 const latexFilebar = document.querySelector<HTMLElement>("#latex-filebar")!;
 const latexSourceFileTab = document.querySelector<HTMLButtonElement>("#latex-source-file-tab")!;
 const latexBibFileTab = document.querySelector<HTMLButtonElement>("#latex-bib-file-tab")!;
+const additionalProjectFiles = document.querySelector<HTMLElement>("#additional-project-files")!;
+const projectFilesInput = document.querySelector<HTMLInputElement>("#project-files-input")!;
+const projectFolderInput = document.querySelector<HTMLInputElement>("#project-folder-input")!;
+const projectArchiveInput = document.querySelector<HTMLInputElement>("#project-archive-input")!;
 const fileList = document.querySelector<HTMLElement>("#file-list")!;
 const newDocumentButton = document.querySelector<HTMLButtonElement>("#new-document-button")!;
 const newDocumentDialog = document.querySelector<HTMLDialogElement>("#new-document-dialog")!;
 const newDocumentForm = document.querySelector<HTMLFormElement>("#new-document-form")!;
 const newDocumentName = document.querySelector<HTMLInputElement>("#new-document-name")!;
 const newDocumentFormat = document.querySelector<HTMLSelectElement>("#new-document-format")!;
+const importArxivButton = document.querySelector<HTMLButtonElement>("#import-arxiv-button")!;
+const importArxivDialog = document.querySelector<HTMLDialogElement>("#import-arxiv-dialog")!;
+const importArxivForm = document.querySelector<HTMLFormElement>("#import-arxiv-form")!;
+const arxivUrlInput = document.querySelector<HTMLInputElement>("#arxiv-url")!;
+const importArxivStatus = document.querySelector<HTMLElement>("#import-arxiv-status")!;
+const importArxivSubmit = document.querySelector<HTMLButtonElement>("#submit-arxiv-import")!;
 const connectButton = document.querySelector<HTMLButtonElement>("#connect-button")!;
 const syncButton = document.querySelector<HTMLButtonElement>("#sync-button")!;
 const compileButton = document.querySelector<HTMLButtonElement>("#compile-button")!;
@@ -239,7 +291,8 @@ let activeDocument = DOCUMENTS["markdown-sync-test"];
 let currentDraft: StoredDraft = createDraft(activeDocument);
 const documentRegistry = new Map<string, DocumentDefinition>(Object.values(DOCUMENTS).map((definition) => [definition.key, definition]));
 const draftsByKey = new Map<string, StoredDraft>();
-let activeLatexFile: "source" | "bibliography" = "source";
+let activeLatexFile: "source" | "bibliography" | "project" = "source";
+let activeProjectFilePath: string | null = null;
 let pendingConflict: PendingConflict | null = null;
 let saveTimer: number | undefined;
 let remoteCheckTimer: number | undefined;
@@ -259,6 +312,7 @@ let pickerLibraryPromise: Promise<void> | null = null;
 let workspaceFolder: DriveFile | null = null;
 let currentPdfUrl: string | null = null;
 let compiledLatexSource: string | null = null;
+let compiledProjectFiles: StoredDraft["projectFiles"] = {};
 let lastCompileError: string | null = null;
 let latestCompileId = 0;
 let latestPreviewId = 0;
@@ -279,6 +333,9 @@ const driveClient = new GoogleDriveClient(
     folderIdProperty: APP_FOLDER_ID_PROPERTY,
     appPropertyKey: APP_PROPERTY_KEY,
     documentKeyProperty: DOCUMENT_KEY_PROPERTY,
+    projectArchivePropertyKey: PROJECT_ARCHIVE_PROPERTY_KEY,
+    projectArchivePropertyValue: PROJECT_ARCHIVE_PROPERTY_VALUE,
+    mainFilePathPropertyKey: MAIN_FILE_PATH_PROPERTY_KEY,
   },
 );
 const latexWorkspace = new LatexWorkspace(workerUrl);
@@ -369,38 +426,122 @@ function updateRegisteredDefinition(draft: StoredDraft) {
 function selectLatexFile(file: "source" | "bibliography") {
   if (activeDocument.format !== "latex") return;
   activeLatexFile = file;
-  editor.value = file === "source" ? currentDraft.content : extractEmbeddedBibliography(currentDraft.content);
+  activeProjectFilePath = null;
+  editor.value = file === "source" ? currentDraft.content : bibliographyEditorValue();
   updateCounts();
   updateActiveDocumentUI();
   editor.focus();
 }
 
+function selectProjectFile(path: string) {
+  if (activeDocument.format !== "latex" || !isEditableProjectFile(path) || !currentDraft.projectFiles?.[path]) return;
+  activeLatexFile = "project";
+  activeProjectFilePath = path;
+  editor.value = projectFileText(currentDraft.projectFiles[path]);
+  updateCounts();
+  updateActiveDocumentUI();
+  editor.focus();
+}
+
+function renderProjectFileTabs() {
+  additionalProjectFiles.replaceChildren();
+  const files = Object.entries(currentDraft.projectFiles ?? {}).sort(([left], [right]) => left.localeCompare(right));
+  for (const [path, file] of files) {
+    const entry = document.createElement("div");
+    entry.className = "project-file-entry";
+    const editable = isEditableProjectFile(path);
+    if (editable) {
+      const select = document.createElement("button");
+      select.className = `latex-file-tab project-file-tab${activeLatexFile === "project" && activeProjectFilePath === path ? " selected" : ""}`;
+      select.type = "button";
+      select.role = "tab";
+      select.setAttribute("aria-selected", String(activeLatexFile === "project" && activeProjectFilePath === path));
+      select.dataset.projectPath = path;
+      select.textContent = path;
+      select.title = `Edit ${path}`;
+      entry.append(select);
+    } else {
+      const label = document.createElement("span");
+      label.className = "project-asset-name";
+      label.textContent = `${path} · ${Math.max(1, Math.round(file.data.byteLength / 1024))} KB`;
+      label.title = `${path} (${file.mimeType ?? mimeTypeForPath(path)})`;
+      entry.append(label);
+    }
+    const remove = document.createElement("button");
+    remove.className = "project-file-remove";
+    remove.type = "button";
+    remove.dataset.removeProjectPath = path;
+    remove.setAttribute("aria-label", `Remove ${path}`);
+    remove.title = `Remove ${path}`;
+    remove.textContent = "×";
+    entry.append(remove);
+    additionalProjectFiles.append(entry);
+  }
+}
+
+function externalBibliographyPath(): string | null {
+  const projectFiles = currentDraft.projectFiles ?? {};
+  const source = currentDraft.content.replace(/(?<!\\)%[^\n]*/g, "");
+  const bibNames = [
+    ...[...source.matchAll(/\\bibliography\s*\{([^}]+)\}/g)].flatMap((match) => match[1]!.split(",")),
+    ...[...source.matchAll(/\\addbibresource(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}/g)].map((match) => match[1]!),
+  ].map((name) => name.trim().replace(/\.bib$/i, ""));
+  const mainDirectory = (currentDraft.mainFilePath ?? "").split("/").slice(0, -1).join("/");
+  for (const name of bibNames) {
+    const path = `${name}.bib`;
+    const localPath = mainDirectory ? `${mainDirectory}/${path}` : path;
+    const match = [localPath, path, ...Object.keys(projectFiles).filter((candidate) => candidate.endsWith(`/${path}`))]
+      .find((candidate) => projectFiles[candidate]);
+    if (match) return match;
+  }
+  return null;
+}
+
+function bibliographyEditorValue() {
+  const path = externalBibliographyPath();
+  return path ? projectFileText(currentDraft.projectFiles?.[path]) : extractEmbeddedBibliography(currentDraft.content);
+}
+
 function updateActiveDocumentUI() {
   const isLatex = activeDocument.format === "latex";
   const isBibliography = isLatex && activeLatexFile === "bibliography";
+  const bibProjectPath = isBibliography ? externalBibliographyPath() : null;
+  const projectPath = isLatex && activeLatexFile === "project" ? activeProjectFilePath : null;
+  const projectFile = projectPath ? currentDraft.projectFiles?.[projectPath] : undefined;
+  if (projectPath && !projectFile) {
+    activeLatexFile = "source";
+    activeProjectFilePath = null;
+  }
+  const activeProjectPath = projectFile ? projectPath : null;
+  const projectExtension = activeProjectPath ? activeProjectPath.split("/").at(-1)?.split(".").at(-1)?.toUpperCase() ?? "FILE" : "";
   renderDocumentList();
   document.querySelector("#breadcrumb-document-title")!.textContent = currentDocumentTitle();
   documentTitle.textContent = currentDocumentTitle();
   documentTitle.setAttribute("aria-label", `${currentDocumentTitle()}. Double-click to rename.`);
   document.querySelector("#document-eyebrow")!.textContent = isLatex ? "OFFLINE LATEX WORKSPACE" : "FIRST STEP · DRIVE SYNC";
-  document.querySelector("#document-format")!.textContent = isBibliography ? "BibTeX bibliography" : isLatex ? "LaTeX source" : "Markdown";
-  document.querySelector("#editor-kind")!.textContent = isBibliography ? "BIBTEX" : isLatex ? "LATEX" : "MARKDOWN";
-  editor.setAttribute("aria-label", isBibliography ? "BibTeX source" : `${isLatex ? "LaTeX" : "Markdown"} source`);
-  document.querySelector("#editor-card")!.setAttribute("aria-label", isBibliography ? "BibTeX editor" : `${isLatex ? "LaTeX" : "Markdown"} editor`);
-  document.querySelector("#download-label")!.textContent = `Download ${isBibliography ? ".bib" : isLatex ? ".tex" : ".md"}`;
-  document.querySelector("#copy-markdown-button")!.setAttribute("aria-label", `Copy ${isBibliography ? "BibTeX" : isLatex ? "LaTeX" : "Markdown"} ${isBibliography ? "file" : "source"}`);
-  document.querySelector("#copy-markdown-button")!.setAttribute("title", `Copy ${isBibliography ? "BibTeX" : isLatex ? "LaTeX" : "Markdown"} ${isBibliography ? "file" : "source"}`);
+  document.querySelector("#document-format")!.textContent = activeProjectPath ?? (isBibliography ? bibProjectPath ?? "BibTeX bibliography" : isLatex ? "LaTeX source" : "Markdown");
+  document.querySelector("#editor-kind")!.textContent = activeProjectPath ? projectExtension : isBibliography ? "BIBTEX" : isLatex ? "LATEX" : "MARKDOWN";
+  editor.setAttribute("aria-label", activeProjectPath ? `Project file ${activeProjectPath}` : isBibliography ? "BibTeX source" : `${isLatex ? "LaTeX" : "Markdown"} source`);
+  document.querySelector("#editor-card")!.setAttribute("aria-label", activeProjectPath ? `Editor for ${activeProjectPath}` : isBibliography ? "BibTeX editor" : `${isLatex ? "LaTeX" : "Markdown"} editor`);
+  document.querySelector("#download-label")!.textContent = `Download ${activeProjectPath ?? (isBibliography ? bibProjectPath ?? "references.bib" : currentDocumentFileName())}`;
+  document.querySelector("#copy-markdown-button")!.setAttribute("aria-label", `Copy ${activeProjectPath ?? (isBibliography ? "BibTeX file" : isLatex ? "LaTeX source" : "Markdown source")}`);
+  document.querySelector("#copy-markdown-button")!.setAttribute("title", `Copy ${activeProjectPath ?? (isBibliography ? "BibTeX file" : isLatex ? "LaTeX source" : "Markdown source")}`);
   document.querySelector("#workspace-tip")!.innerHTML = isLatex
     ? "<strong>Write and compile locally.</strong> Edit citations in the <code>references.bib</code> tab; they sync with the paper file. Cached projects can compile offline."
     : "<strong>Write anywhere.</strong> Documents save locally and sync with Google Drive when connected.";
   templateControl.classList.toggle("hidden", !isLatex);
   compileButton.classList.toggle("hidden", !isLatex);
+  importArxivButton.classList.toggle("hidden", !isLatex);
   latexFilebar.classList.toggle("hidden", !isLatex || isPreview);
   latexSourceFileTab.textContent = currentDocumentFileName();
   latexSourceFileTab.classList.toggle("selected", activeLatexFile === "source");
   latexSourceFileTab.setAttribute("aria-selected", String(activeLatexFile === "source"));
   latexBibFileTab.classList.toggle("selected", activeLatexFile === "bibliography");
   latexBibFileTab.setAttribute("aria-selected", String(activeLatexFile === "bibliography"));
+  latexBibFileTab.classList.toggle("hidden", isLatex && Boolean(bibProjectPath));
+  latexBibFileTab.textContent = bibProjectPath ?? "references.bib";
+  renderProjectFileTabs();
+  editor.value = activeProjectPath ? projectFileText(projectFile) : isBibliography ? bibliographyEditorValue() : currentDraft.content;
   downloadPdfButton.classList.toggle("hidden", !isLatex || !currentPdfUrl);
   templateSelect.value = currentDraft.templateId ?? "ieee";
   preview.classList.toggle("hidden", !isPreview || isLatex);
@@ -677,7 +818,7 @@ function updatePdfSplitView() {
   }
 
   if (pdfSidePreview.getAttribute("src") !== currentPdfUrl) pdfSidePreview.src = currentPdfUrl;
-  const stale = compiledLatexSource !== currentDraft.content;
+  const stale = compiledLatexSource !== currentDraft.content || !projectFilesEqual(compiledProjectFiles, currentDraft.projectFiles);
   pdfSidePanel.classList.toggle("is-stale", stale);
   pdfSidePanel.classList.toggle("compile-failed", Boolean(lastCompileError));
   pdfSideStatus.textContent = lastCompileError
@@ -739,6 +880,43 @@ const persistDraft = async (draft: StoredDraft = currentDraft) => {
   draftsByKey.set(draft.key, draft);
 };
 
+async function loadRemoteProjectArchive(draft: StoredDraft, forceRead = false): Promise<{ archive: DriveFile | null; files: NonNullable<StoredDraft["projectFiles"]> }> {
+  let archive: DriveFile | null = null;
+  if (draft.projectArchiveId) {
+    try {
+      archive = await driveClient.getFile(draft.projectArchiveId);
+    } catch {
+      archive = null;
+    }
+  }
+  if (!archive || archive.appProperties?.[PROJECT_ARCHIVE_PROPERTY_KEY] !== PROJECT_ARCHIVE_PROPERTY_VALUE) {
+    archive = await driveClient.findProjectArchive(draft.key);
+  }
+  if (!archive) return { archive: null, files: {} };
+  if (!forceRead && archive.version === draft.projectArchiveVersion && draft.baselineProjectFiles) {
+    return { archive, files: cloneProjectFiles(draft.baselineProjectFiles) };
+  }
+  const bytes = await driveClient.readBinaryContent(archive.id);
+  return { archive, files: openProjectArchive(bytes) };
+}
+
+async function writeProjectArchiveForDocument(
+  draft: StoredDraft,
+  definition: DocumentDefinition,
+  files: NonNullable<StoredDraft["projectFiles"]>,
+  currentArchive: DriveFile | null,
+  folder?: DriveFile,
+): Promise<DriveFile> {
+  const bytes = createProjectArchive(files);
+  if (currentArchive) return driveClient.updateProjectArchive(currentArchive.id, bytes);
+  const destination = folder ?? (draft.folderId ? await driveClient.getFolder(draft.folderId) : workspaceFolder ?? await driveClient.ensureWorkspaceFolder());
+  return driveClient.createProjectArchive(definition, draft.fileName ?? definition.fileName, bytes, destination);
+}
+
+async function writeProjectArchive(files: NonNullable<StoredDraft["projectFiles"]>, currentArchive: DriveFile | null): Promise<DriveFile> {
+  return writeProjectArchiveForDocument(currentDraft, activeDocument, files, currentArchive);
+}
+
 async function createNewDocument(titleInput: string, format: DocumentFormat) {
   const title = normalizeDocumentTitle(titleInput);
   if (!title) {
@@ -757,6 +935,112 @@ async function createNewDocument(titleInput: string, format: DocumentFormat) {
   await switchDocument(definition.key);
 }
 
+async function createImportedLatexDocument(imported: { source: string; mainFilePath: string; files: StoredDraft["projectFiles"] }, fallbackTitle: string) {
+  if (pendingConflict || isBusy || isSwitchingDocument || isRenamingTitle) throw new Error("Resolve the current Drive operation before importing another paper.");
+  const title = normalizeDocumentTitle(titleFromLatexSource(imported.source, fallbackTitle)) || "Imported paper";
+  const definition = createDocumentDefinition(title, "latex", crypto.randomUUID());
+  const draft = createDraft(definition);
+  draft.content = imported.source;
+  draft.mainFilePath = safeProjectPath(imported.mainFilePath);
+  draft.projectFiles = cloneProjectFiles(imported.files);
+  draft.baselineProjectFiles = {};
+  draft.templateId = /\\documentclass\s*(?:\[[^\]]*\])?\s*\{acmart\}/i.test(imported.source) ? "acm" : "ieee";
+  debugLog("latex.project.imported", {
+    documentKey: shortId(definition.key),
+    mainFilePath: draft.mainFilePath,
+    projectFileCount: Object.keys(draft.projectFiles).length,
+  });
+  await persistDraft(draft);
+  documentRegistry.set(definition.key, definition);
+  renderDocumentList();
+  await switchDocument(definition.key);
+}
+
+async function importArxivPaper(url: string) {
+  importArxivSubmit.disabled = true;
+  importArxivSubmit.textContent = "Downloading source…";
+  importArxivStatus.classList.remove("hidden");
+  importArxivStatus.textContent = "Fetching the arXiv source archive and finding its main .tex file…";
+  try {
+    const imported = await fetchArxivProject(url);
+    await createImportedLatexDocument(imported, `arXiv ${imported.arxivId ?? "paper"}`);
+    importArxivDialog.close();
+    arxivUrlInput.value = "";
+    importArxivStatus.classList.add("hidden");
+    showToast(`Imported arXiv ${imported.arxivId} with ${Object.keys(imported.files).length} project files.`);
+  } catch (error) {
+    const message = errorMessage(error);
+    importArxivStatus.textContent = message;
+    showToast(message);
+  } finally {
+    importArxivSubmit.disabled = false;
+    importArxivSubmit.textContent = "Import paper";
+  }
+}
+
+async function importLocalProjectArchive(file: File) {
+  try {
+    const imported = importLatexArchive(new Uint8Array(await file.arrayBuffer()), file.name);
+    await createImportedLatexDocument(imported, file.name.replace(/\.(?:tar\.gz|tgz|tar|zip)$/i, ""));
+    showToast(`Imported project with ${Object.keys(imported.files).length} additional files.`);
+  } catch (error) {
+    showToast(errorMessage(error));
+  } finally {
+    projectArchiveInput.value = "";
+  }
+}
+
+async function uploadProjectFiles(fileList: FileList | null) {
+  if (!fileList?.length || activeDocument.format !== "latex") return;
+  try {
+    const nextFiles = cloneProjectFiles(currentDraft.projectFiles);
+    let projectBytes = Object.values(nextFiles).reduce((sum, file) => sum + file.data.byteLength, 0);
+    let added = 0;
+    for (const file of Array.from(fileList)) {
+      const path = safeProjectPath(file.webkitRelativePath || file.name);
+      if (path === currentDraft.mainFilePath || path === currentDocumentFileName()) {
+        throw new Error(`${path} is the main source file. Import a ZIP or arXiv link to replace the main paper.`);
+      }
+      if (file.size > 40 * 1024 * 1024) throw new Error(`${path} is larger than the 40 MB per-file limit.`);
+      const existing = nextFiles[path]?.data.byteLength ?? 0;
+      projectBytes += file.size - existing;
+      if (projectBytes > 100 * 1024 * 1024) throw new Error("A project can use up to 100 MB of source files and assets.");
+      const [safePath, projectFile] = createProjectFile(path, new Uint8Array(await file.arrayBuffer()), file.type || mimeTypeForPath(path));
+      nextFiles[safePath] = projectFile;
+      added += 1;
+    }
+    currentDraft.projectFiles = nextFiles;
+    renderProjectFileTabs();
+    updatePdfSplitView();
+    document.querySelector<HTMLElement>("#compile-status")!.textContent = "Project files changed · compile to refresh PDF";
+    await saveDraftAndQueueSync(currentDraft);
+    showToast(`Added ${added} project file${added === 1 ? "" : "s"}.`);
+  } catch (error) {
+    showToast(errorMessage(error));
+  } finally {
+    projectFilesInput.value = "";
+    projectFolderInput.value = "";
+  }
+}
+
+async function removeProjectFile(path: string) {
+  if (!currentDraft.projectFiles?.[path]) return;
+  const nextFiles = cloneProjectFiles(currentDraft.projectFiles);
+  delete nextFiles[path];
+  currentDraft.projectFiles = nextFiles;
+  if (activeProjectFilePath === path) {
+    activeLatexFile = "source";
+    activeProjectFilePath = null;
+    updateActiveDocumentUI();
+  } else {
+    renderProjectFileTabs();
+  }
+  updatePdfSplitView();
+  document.querySelector<HTMLElement>("#compile-status")!.textContent = "Project files changed · compile to refresh PDF";
+  await saveDraftAndQueueSync(currentDraft);
+  showToast(`Removed ${path}.`);
+}
+
 function saveDraftAndQueueSync(draft: StoredDraft = currentDraft) {
   return persistDraft(draft)
     .then(() => queueSync(draft.key))
@@ -764,23 +1048,29 @@ function saveDraftAndQueueSync(draft: StoredDraft = currentDraft) {
 }
 
 function isLocallyDirty() {
-  return currentDraft.content !== currentDraft.baselineContent;
+  return currentDraft.content !== currentDraft.baselineContent
+    || !projectFilesEqual(currentDraft.projectFiles, currentDraft.baselineProjectFiles);
 }
 
 function hasPendingDriveChanges(draft: StoredDraft = currentDraft, definition: DocumentDefinition = activeDocument) {
   return draft.content !== draft.baselineContent
+    || !projectFilesEqual(draft.projectFiles, draft.baselineProjectFiles)
     || (draft.fileName ?? definition.fileName) !== (draft.baselineFileName ?? definition.fileName);
 }
 
 function updateDocument(content: string) {
   currentDraft.content = content;
-  editor.value = activeDocument.format === "latex" && activeLatexFile === "bibliography"
-    ? extractEmbeddedBibliography(content)
-    : content;
+  if (activeDocument.format === "latex" && activeLatexFile === "bibliography") {
+    editor.value = bibliographyEditorValue();
+  } else if (activeDocument.format === "latex" && activeLatexFile === "project" && activeProjectFilePath) {
+    editor.value = projectFileText(currentDraft.projectFiles?.[activeProjectFilePath]);
+  } else {
+    editor.value = content;
+  }
   updateCounts();
   if (activeDocument.format === "latex") {
     if (activeLatexFile === "source") renderLatexOutline();
-    if (compiledLatexSource !== null && compiledLatexSource !== currentDraft.content) {
+    if (compiledLatexSource !== null && (compiledLatexSource !== currentDraft.content || !projectFilesEqual(compiledProjectFiles, currentDraft.projectFiles))) {
       document.querySelector<HTMLElement>("#compile-status")!.textContent = lastCompileError
         ? "Compile failed · showing previous PDF"
         : "Source changed · last PDF is out of date";
@@ -789,7 +1079,7 @@ function updateDocument(content: string) {
   }
 }
 
-async function adoptRemote(file: DriveFile, content: string) {
+async function adoptRemote(file: DriveFile, content: string, projectArchive: DriveFile | null = null, projectFiles: StoredDraft["projectFiles"] = {}) {
   currentDraft.fileId = file.id;
   currentDraft.version = file.version ?? null;
   currentDraft.fileName = file.name ?? currentDocumentFileName();
@@ -797,6 +1087,11 @@ async function adoptRemote(file: DriveFile, content: string) {
   currentDraft.baselineFileName = currentDraft.fileName;
   currentDraft.content = content;
   currentDraft.baselineContent = content;
+  currentDraft.mainFilePath = file.appProperties?.[MAIN_FILE_PATH_PROPERTY_KEY] ?? currentDraft.mainFilePath ?? currentDraft.fileName;
+  currentDraft.projectArchiveId = projectArchive?.id ?? null;
+  currentDraft.projectArchiveVersion = projectArchive?.version ?? null;
+  currentDraft.projectFiles = cloneProjectFiles(projectFiles);
+  currentDraft.baselineProjectFiles = cloneProjectFiles(projectFiles);
   if (activeDocument.format === "latex") currentDraft.templateId = /\\documentclass\s*(?:\[[^\]]*\])?\s*\{acmart\}/i.test(content) ? "acm" : "ieee";
   updateRegisteredDefinition(currentDraft);
   updateDocument(content);
@@ -805,8 +1100,20 @@ async function adoptRemote(file: DriveFile, content: string) {
   pendingConflict = null;
 }
 
-function showConflict(remoteContent: string, remoteVersion: string, message = "This file was edited on another device while you had local changes.") {
-  pendingConflict = { content: remoteContent, version: remoteVersion };
+function showConflict(
+  remoteContent: string,
+  remoteVersion: string,
+  message = "This file was edited on another device while you had local changes.",
+  remoteArchive: DriveFile | null = null,
+  remoteProjectFiles?: StoredDraft["projectFiles"],
+) {
+  pendingConflict = {
+    content: remoteContent,
+    version: remoteVersion,
+    projectFiles: remoteProjectFiles ? cloneProjectFiles(remoteProjectFiles) : undefined,
+    projectArchiveId: remoteArchive?.id ?? null,
+    projectArchiveVersion: remoteArchive?.version ?? null,
+  };
   debugLog("sync.conflict.detected", {
     documentKey: shortId(currentDraft.key),
     driveFileId: shortId(currentDraft.fileId),
@@ -814,7 +1121,8 @@ function showConflict(remoteContent: string, remoteVersion: string, message = "T
     remoteVersion,
     localHasEdits: isLocallyDirty(),
   });
-  document.querySelector("#alert-copy")!.textContent = `${message} Your local edits are saved on this device.`;
+  const hasProjectConflict = remoteProjectFiles && !projectFilesEqual(remoteProjectFiles, currentDraft.baselineProjectFiles);
+  document.querySelector("#alert-copy")!.textContent = `${message}${hasProjectConflict ? " Project files changed on Drive too; choose which project's files to keep." : ""} Your local edits are saved on this device.`;
   syncAlert.classList.remove("hidden");
   setSyncStatus("Drive changed elsewhere · choose a version", "error");
 }
@@ -823,6 +1131,12 @@ function renderConflictReview(mergedContent = currentDraft.content) {
   if (!pendingConflict) return;
   renderLineDiff(localConflictDiff, currentDraft.baselineContent, currentDraft.content);
   renderLineDiff(driveConflictDiff, currentDraft.baselineContent, pendingConflict.content);
+  const projectNote = document.querySelector<HTMLElement>("#conflict-project-note")!;
+  const projectConflict = pendingConflict.projectFiles && !projectFilesEqual(pendingConflict.projectFiles, currentDraft.baselineProjectFiles);
+  projectNote.classList.toggle("hidden", !projectConflict);
+  projectNote.textContent = projectConflict
+    ? "Project files also changed. Use Drive replaces this device's assets; Keep my edits or Save merged version keeps this device's assets."
+    : "";
   conflictMergeSource.value = mergedContent;
 }
 
@@ -849,6 +1163,8 @@ async function applyMergedConflict() {
     let latestContent = conflict.content;
     let latestVersion = conflict.version;
     let latestName = currentDraft.baselineFileName ?? currentDocumentFileName();
+    let latestArchive: DriveFile | null = null;
+    let latestProjectFiles = conflict.projectFiles ?? currentDraft.baselineProjectFiles ?? {};
     if (accessToken && navigator.onLine) {
       const latest = await driveClient.getFile(currentDraft.fileId);
       latestContent = latest.version === conflict.version
@@ -861,19 +1177,36 @@ async function applyMergedConflict() {
           previousRemoteVersion: conflict.version,
           latestRemoteVersion: latest.version,
         });
-        showConflict(latestContent, latest.version ?? "", "Google Drive changed again while you were reviewing the conflict.");
+        const refreshed = await loadRemoteProjectArchive(currentDraft);
+        showConflict(latestContent, latest.version ?? "", "Google Drive changed again while you were reviewing the conflict.", refreshed.archive, refreshed.files);
         renderConflictReview(mergedContent);
         showToast("Drive changed again. Review the refreshed comparison before saving.");
         return;
       }
       latestVersion = latest.version ?? conflict.version;
       latestName = latest.name ?? latestName;
+      const refreshed = await loadRemoteProjectArchive({
+        ...currentDraft,
+        projectArchiveId: conflict.projectArchiveId ?? null,
+        projectArchiveVersion: conflict.projectArchiveVersion ?? null,
+      }, true);
+      if ((refreshed.archive?.version ?? null) !== (conflict.projectArchiveVersion ?? null)) {
+        showConflict(latestContent, latestVersion, "Project files changed again while you were reviewing the conflict.", refreshed.archive, refreshed.files);
+        renderConflictReview(mergedContent);
+        showToast("Drive project files changed again. Review the refreshed comparison before saving.");
+        return;
+      }
+      latestArchive = refreshed.archive;
+      latestProjectFiles = refreshed.files;
     }
 
     currentDraft.content = mergedContent;
     currentDraft.baselineContent = latestContent;
     currentDraft.version = latestVersion;
     currentDraft.baselineFileName = latestName;
+    currentDraft.projectArchiveId = latestArchive?.id ?? conflict.projectArchiveId ?? null;
+    currentDraft.projectArchiveVersion = latestArchive?.version ?? conflict.projectArchiveVersion ?? null;
+    currentDraft.baselineProjectFiles = cloneProjectFiles(latestProjectFiles);
     updateDocument(mergedContent);
     await persistDraft();
     pendingConflict = null;
@@ -1003,6 +1336,11 @@ async function chooseDriveFolder(): Promise<void> {
             const folder = { id: selected.id, name: selected.name, mimeType: APP_FOLDER_MIME_TYPE };
             const file = await driveClient.getFile(targetFileId);
             const movedFile = await driveClient.assignToFolder(file, folder);
+            if (targetDraft.projectArchiveId) {
+              const projectArchive = await driveClient.getFile(targetDraft.projectArchiveId);
+              const movedArchive = await driveClient.assignToFolder(projectArchive, folder);
+              targetDraft.projectArchiveVersion = movedArchive.version ?? targetDraft.projectArchiveVersion;
+            }
             workspaceFolder = folder;
             targetDraft.folderId = folder.id;
             targetDraft.folderName = folder.name;
@@ -1102,7 +1440,8 @@ async function initializeDriveFile() {
 
   if (!file) {
     const contentBeingCreated = currentDraft.content;
-    const created = await driveClient.createDocument(activeDocument, currentDocumentFileName(), contentBeingCreated, folder);
+    currentDraft.mainFilePath ??= currentDocumentFileName();
+    const created = await driveClient.createDocument(activeDocument, currentDocumentFileName(), contentBeingCreated, folder, currentDraft.mainFilePath);
     debugLog("drive.document.created", {
       documentKey: shortId(activeDocument.key),
       driveFileId: shortId(created.id),
@@ -1113,6 +1452,14 @@ async function initializeDriveFile() {
     currentDraft.fileName = created.name ?? currentDocumentFileName();
     currentDraft.baselineFileName = currentDraft.fileName;
     currentDraft.baselineContent = contentBeingCreated;
+    const projectFiles = currentDraft.projectFiles ?? {};
+    currentDraft.projectFiles = projectFiles;
+    if (Object.keys(projectFiles).length) {
+      const archive = await writeProjectArchive(projectFiles, null);
+      currentDraft.projectArchiveId = archive.id;
+      currentDraft.projectArchiveVersion = archive.version ?? null;
+    }
+    currentDraft.baselineProjectFiles = cloneProjectFiles(projectFiles);
     await persistDraft();
     await updateDriveLink(created);
     setSyncStatus("Saved to Drive", "synced");
@@ -1138,6 +1485,7 @@ async function initializeDriveFile() {
   }
   currentDraft.fileName = file.name ?? currentDocumentFileName();
   currentDraft.baselineFileName = currentDraft.fileName;
+  currentDraft.mainFilePath = file.appProperties?.[MAIN_FILE_PATH_PROPERTY_KEY] ?? stored?.mainFilePath ?? currentDraft.fileName;
   if (stored) {
     stored.fileName = currentDraft.fileName;
     stored.title = currentDraft.title;
@@ -1146,12 +1494,16 @@ async function initializeDriveFile() {
   updateRegisteredDefinition(currentDraft);
 
   const remoteContent = await driveClient.readContent(file.id);
-  const hasSavedLocalEdits = Boolean(stored && stored.content !== stored.baselineContent);
+  const remoteProject = activeDocument.format === "latex"
+    ? await loadRemoteProjectArchive(stored ?? currentDraft)
+    : { archive: null, files: {} };
+  const hasSavedLocalEdits = Boolean(stored && hasPendingDriveChanges(stored, activeDocument));
   const belongsToThisFile = stored?.fileId === file.id;
   const remoteContentChanged = Boolean(stored && remoteContent !== stored.baselineContent);
-  const remoteVersionChanged = stored?.version !== file.version;
+  const remoteProjectFilesChanged = Boolean(stored && !projectFilesEqual(remoteProject.files, stored.baselineProjectFiles));
+  const remoteChanged = remoteContentChanged || remoteProjectFilesChanged;
 
-  if (hasSavedLocalEdits && (!belongsToThisFile || (remoteVersionChanged && remoteContentChanged))) {
+  if (hasSavedLocalEdits && (!belongsToThisFile || remoteChanged)) {
     currentDraft = stored!;
     currentDraft.fileId = file.id;
     currentDraft.version = file.version ?? null;
@@ -1159,16 +1511,18 @@ async function initializeDriveFile() {
     await persistDraft();
     showConflict(remoteContent, file.version ?? "", belongsToThisFile
       ? "Drive has a newer version than the one you edited offline."
-      : "This browser has local edits and Drive has a copy of this file.");
+      : "This browser has local edits and Drive has a copy of this file.", remoteProject.archive, remoteProject.files);
   } else if (hasSavedLocalEdits && belongsToThisFile) {
     currentDraft = stored!;
     currentDraft.fileId = file.id;
     currentDraft.version = file.version ?? null;
+    currentDraft.projectArchiveId = remoteProject.archive?.id ?? null;
+    currentDraft.projectArchiveVersion = remoteProject.archive?.version ?? null;
     updateDocument(currentDraft.content);
     await persistDraft();
     await syncDocument();
   } else {
-    await adoptRemote(file, remoteContent);
+    await adoptRemote(file, remoteContent, remoteProject.archive, remoteProject.files);
     await updateDriveLink(file);
     setSyncStatus("Synced with Drive", "synced");
   }
@@ -1267,7 +1621,8 @@ async function syncPendingLocalDocuments() {
     const folder = draft.folderId
       ? await driveClient.getFolder(draft.folderId)
       : workspaceFolder ?? await driveClient.ensureWorkspaceFolder();
-    const file = await driveClient.createDocument(definition, draft.fileName ?? definition.fileName, draft.content, folder);
+    draft.mainFilePath ??= definition.fileName;
+    const file = await driveClient.createDocument(definition, draft.fileName ?? definition.fileName, draft.content, folder, draft.mainFilePath);
     debugLog("drive.pending-document.created", {
       documentKey: shortId(draft.key),
       driveFileId: shortId(file.id),
@@ -1279,6 +1634,13 @@ async function syncPendingLocalDocuments() {
     draft.title = titleFromFileName(draft.fileName, definition);
     draft.baselineFileName = draft.fileName;
     draft.baselineContent = draft.content;
+    draft.projectFiles ??= {};
+    if (definition.format === "latex" && Object.keys(draft.projectFiles).length) {
+      const archive = await writeProjectArchiveForDocument(draft, definition, draft.projectFiles, null, folder);
+      draft.projectArchiveId = archive.id;
+      draft.projectArchiveVersion = archive.version ?? null;
+    }
+    draft.baselineProjectFiles = cloneProjectFiles(draft.projectFiles);
     draft.folderId = folder.id;
     draft.folderName = folder.name;
     await persistDraft(draft);
@@ -1333,6 +1695,7 @@ async function switchDocument(key: DocumentDefinition["key"]) {
     currentDraft = nextDraft;
     draftsByKey.set(key, nextDraft);
     activeLatexFile = "source";
+    activeProjectFilePath = null;
     pendingConflict = null;
     syncAlert.classList.add("hidden");
     latestCompileId += 1;
@@ -1349,6 +1712,8 @@ async function switchDocument(key: DocumentDefinition["key"]) {
     if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
     currentPdfUrl = null;
     compiledLatexSource = null;
+    compiledProjectFiles = {};
+    compiledProjectFiles = {};
     lastCompileError = null;
     pdfPreview.removeAttribute("src");
     downloadPdfButton.classList.add("hidden");
@@ -1396,6 +1761,8 @@ async function compileLatex() {
   const compileId = ++latestCompileId;
   const documentKey = activeDocument.key;
   const source = currentDraft.content;
+  const projectFiles = cloneProjectFiles(currentDraft.projectFiles);
+  const mainFilePath = currentDraft.mainFilePath ?? currentDocumentFileName();
   lastCompileError = null;
   isLatexCompiling = true;
   updatePdfSplitView();
@@ -1408,7 +1775,8 @@ async function compileLatex() {
   try {
     const { result, messages } = await latexWorkspace.compile(
       source,
-      currentDocumentFileName(),
+      mainFilePath,
+      projectFiles,
       (stage, detail) => {
         if (compileId === latestCompileId && activeDocument.key === documentKey) {
           compileStatus.textContent = `${stage}: ${detail}`;
@@ -1416,8 +1784,8 @@ async function compileLatex() {
       },
     );
     if (compileId !== latestCompileId || activeDocument.key !== documentKey) return;
-    if (currentDraft.content !== source) {
-      compileStatus.textContent = "Source changed during compile; compile again.";
+    if (currentDraft.content !== source || !projectFilesEqual(currentDraft.projectFiles, projectFiles)) {
+      compileStatus.textContent = "Project changed during compile; compile again.";
       updatePdfSplitView();
       return;
     }
@@ -1441,6 +1809,7 @@ async function compileLatex() {
     if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
     currentPdfUrl = URL.createObjectURL(new Blob([result.pdf], { type: "application/pdf" }));
     compiledLatexSource = source;
+    compiledProjectFiles = cloneProjectFiles(projectFiles);
     lastCompileError = null;
     pdfPreview.src = currentPdfUrl;
     downloadPdfButton.classList.remove("hidden");
@@ -1487,11 +1856,15 @@ async function syncDocument(allowDuringSwitch = false): Promise<boolean> {
   });
   try {
     let latest = await driveClient.getFile(currentDraft.fileId);
+    let remoteProject = activeDocument.format === "latex"
+      ? await loadRemoteProjectArchive(currentDraft)
+      : { archive: null, files: {} };
     const baselineFileName = currentDraft.baselineFileName ?? activeDocument.fileName;
     const localFileName = currentDocumentFileName();
     const localNameChanged = localFileName !== baselineFileName;
     let documentNameChanged = false;
     let documentContentChanged = false;
+    let remoteContent: string | null = null;
     debugLog("sync.version-check", {
       documentKey: shortId(currentDraft.key),
       driveFileId: shortId(currentDraft.fileId),
@@ -1501,7 +1874,7 @@ async function syncDocument(allowDuringSwitch = false): Promise<boolean> {
     });
 
     if (currentDraft.version && latest.version && currentDraft.version !== latest.version) {
-      const remoteContent = await driveClient.readContent(currentDraft.fileId);
+      remoteContent = await driveClient.readContent(currentDraft.fileId);
       const remoteContentChanged = remoteContent !== currentDraft.baselineContent;
       debugLog("sync.remote-compare", {
         documentKey: shortId(currentDraft.key),
@@ -1510,7 +1883,7 @@ async function syncDocument(allowDuringSwitch = false): Promise<boolean> {
         localHasEdits: isLocallyDirty(),
       });
       if (isLocallyDirty() && remoteContentChanged) {
-        showConflict(remoteContent, latest.version, "Drive changed on another device while this browser also has edits.");
+        showConflict(remoteContent, latest.version, "Drive changed on another device while this browser also has edits.", remoteProject.archive, remoteProject.files);
         return false;
       }
       if (isLocallyDirty()) {
@@ -1527,7 +1900,7 @@ async function syncDocument(allowDuringSwitch = false): Promise<boolean> {
         const previousContent = currentDraft.content;
         const previousTitle = currentDocumentTitle();
         const previousFileName = currentDocumentFileName();
-        await adoptRemote(latest, remoteContent);
+        await adoptRemote(latest, remoteContent, remoteProject.archive, remoteProject.files);
         documentContentChanged = currentDraft.content !== previousContent;
         documentNameChanged = currentDocumentTitle() !== previousTitle || currentDocumentFileName() !== previousFileName;
         if (localNameChanged) {
@@ -1550,7 +1923,47 @@ async function syncDocument(allowDuringSwitch = false): Promise<boolean> {
       currentDraft.baselineFileName = latest.name ?? currentDocumentFileName();
     }
 
-    if (isLocallyDirty()) {
+    if (activeDocument.format === "latex") {
+      const baselineProjectFiles = currentDraft.baselineProjectFiles ?? {};
+      const localProjectFiles = currentDraft.projectFiles ?? {};
+      const localProjectChanged = !projectFilesEqual(localProjectFiles, baselineProjectFiles);
+      const remoteProjectChanged = !projectFilesEqual(remoteProject.files, baselineProjectFiles);
+      if (localProjectChanged && remoteProjectChanged && !projectFilesEqual(localProjectFiles, remoteProject.files)) {
+        const conflictContent = remoteContent ?? await driveClient.readContent(currentDraft.fileId);
+        showConflict(conflictContent, latest.version ?? currentDraft.version ?? "", "Project files changed on both this device and Google Drive.", remoteProject.archive, remoteProject.files);
+        return false;
+      }
+      if (remoteProjectChanged && !localProjectChanged) {
+        currentDraft.projectFiles = cloneProjectFiles(remoteProject.files);
+        currentDraft.baselineProjectFiles = cloneProjectFiles(remoteProject.files);
+        currentDraft.projectArchiveId = remoteProject.archive?.id ?? null;
+        currentDraft.projectArchiveVersion = remoteProject.archive?.version ?? null;
+        updateActiveDocumentUI();
+        documentContentChanged = true;
+      } else if (localProjectChanged && !projectFilesEqual(localProjectFiles, remoteProject.files)) {
+        const filesBeingSynced = cloneProjectFiles(localProjectFiles);
+        const updatedArchive = await writeProjectArchive(filesBeingSynced, remoteProject.archive);
+        currentDraft.projectArchiveId = updatedArchive.id;
+        currentDraft.projectArchiveVersion = updatedArchive.version ?? null;
+        currentDraft.baselineProjectFiles = cloneProjectFiles(filesBeingSynced);
+        editsArrivedDuringUpload ||= !projectFilesEqual(currentDraft.projectFiles, filesBeingSynced);
+        await persistDraft();
+      } else {
+        currentDraft.projectArchiveId = remoteProject.archive?.id ?? null;
+        currentDraft.projectArchiveVersion = remoteProject.archive?.version ?? null;
+        currentDraft.baselineProjectFiles = cloneProjectFiles(remoteProject.files);
+      }
+    }
+
+    if (activeDocument.format === "latex") {
+      const mainFilePath = currentDraft.mainFilePath ?? currentDocumentFileName();
+      if (latest.appProperties?.[MAIN_FILE_PATH_PROPERTY_KEY] !== mainFilePath) {
+        latest = await driveClient.updateMainFilePath(latest, mainFilePath);
+        currentDraft.version = latest.version ?? currentDraft.version;
+      }
+    }
+
+    if (currentDraft.content !== currentDraft.baselineContent) {
       const contentBeingSynced = currentDraft.content;
       const updated = await driveClient.updateDocument(currentDraft.fileId, contentBeingSynced, activeDocument.mimeType);
       currentDraft.version = updated.version ?? latest.version ?? null;
@@ -1647,9 +2060,15 @@ async function useDriveVersion() {
   updateDocumentInteractivity();
   setBusy(true);
   try {
+    const conflict = pendingConflict;
     const file = await driveClient.getFile(currentDraft.fileId);
-    const content = file.version === pendingConflict.version ? pendingConflict.content : await driveClient.readContent(file.id);
-    await adoptRemote(file, content);
+    const content = file.version === conflict.version ? conflict.content : await driveClient.readContent(file.id);
+    const project = await loadRemoteProjectArchive({
+      ...currentDraft,
+      projectArchiveId: conflict.projectArchiveId ?? null,
+      projectArchiveVersion: conflict.projectArchiveVersion ?? null,
+    }, true);
+    await adoptRemote(file, content, project.archive, project.files);
     updateActiveDocumentUI();
     await updateDriveLink(file);
     setSyncStatus("Using the Drive version", "synced");
@@ -1668,7 +2087,14 @@ async function keepLocalVersion() {
   if (!pendingConflict || !currentDraft.fileId || isBusy) return;
   setBusy(true);
   try {
+    const conflict = pendingConflict;
     currentDraft.version = pendingConflict.version;
+    if (conflict.projectFiles) {
+      currentDraft.projectArchiveId = conflict.projectArchiveId ?? null;
+      currentDraft.projectArchiveVersion = conflict.projectArchiveVersion ?? null;
+      currentDraft.baselineProjectFiles = cloneProjectFiles(conflict.projectFiles);
+    }
+    currentDraft.baselineContent = pendingConflict.content;
     await persistDraft();
     pendingConflict = null;
     syncAlert.classList.add("hidden");
@@ -1706,6 +2132,42 @@ async function checkDriveOnResume() {
 }
 
 editor.addEventListener("input", () => {
+  if (activeDocument.format === "latex" && activeLatexFile === "project" && activeProjectFilePath) {
+    const currentFile = currentDraft.projectFiles?.[activeProjectFilePath];
+    if (!currentFile) return;
+    currentDraft.projectFiles = {
+      ...currentDraft.projectFiles,
+      [activeProjectFilePath]: { ...currentFile, data: new TextEncoder().encode(editor.value) },
+    };
+    updateCounts();
+    lastCompileError = null;
+    document.querySelector<HTMLElement>("#compile-status")!.textContent = currentPdfUrl
+      ? "Project file changed · last PDF is out of date"
+      : "Project file changed · compile to preview";
+    updatePdfSplitView();
+    void saveDraftAndQueueSync(currentDraft);
+    return;
+  }
+  if (activeDocument.format === "latex" && activeLatexFile === "bibliography") {
+    const bibPath = externalBibliographyPath();
+    if (bibPath) {
+      const file = currentDraft.projectFiles?.[bibPath];
+      if (file) {
+        currentDraft.projectFiles = {
+          ...currentDraft.projectFiles,
+          [bibPath]: { ...file, data: new TextEncoder().encode(editor.value) },
+        };
+        updateCounts();
+        lastCompileError = null;
+        document.querySelector<HTMLElement>("#compile-status")!.textContent = currentPdfUrl
+          ? "Bibliography changed · last PDF is out of date"
+          : "Bibliography changed · compile to preview";
+        updatePdfSplitView();
+        void saveDraftAndQueueSync(currentDraft);
+      }
+      return;
+    }
+  }
   const content = activeDocument.format === "latex" && activeLatexFile === "bibliography"
     ? replaceEmbeddedBibliography(currentDraft.content, editor.value)
     : editor.value;
@@ -1746,6 +2208,36 @@ writeTab.addEventListener("click", () => activateTab("write"));
 previewTab.addEventListener("click", () => activateTab("preview"));
 latexSourceFileTab.addEventListener("click", () => selectLatexFile("source"));
 latexBibFileTab.addEventListener("click", () => selectLatexFile("bibliography"));
+additionalProjectFiles.addEventListener("click", (event) => {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const removeButton = target.closest<HTMLButtonElement>("button[data-remove-project-path]");
+  if (removeButton?.dataset.removeProjectPath) {
+    void removeProjectFile(removeButton.dataset.removeProjectPath);
+    return;
+  }
+  const fileButton = target.closest<HTMLButtonElement>("button[data-project-path]");
+  if (fileButton?.dataset.projectPath) selectProjectFile(fileButton.dataset.projectPath);
+});
+document.querySelector<HTMLButtonElement>("#add-project-files-button")!.addEventListener("click", () => projectFilesInput.click());
+document.querySelector<HTMLButtonElement>("#add-project-folder-button")!.addEventListener("click", () => projectFolderInput.click());
+document.querySelector<HTMLButtonElement>("#import-project-archive-button")!.addEventListener("click", () => projectArchiveInput.click());
+projectFilesInput.addEventListener("change", () => void uploadProjectFiles(projectFilesInput.files));
+projectFolderInput.addEventListener("change", () => void uploadProjectFiles(projectFolderInput.files));
+projectArchiveInput.addEventListener("change", () => {
+  const file = projectArchiveInput.files?.[0];
+  if (file) void importLocalProjectArchive(file);
+});
+importArxivButton.addEventListener("click", () => {
+  importArxivStatus.classList.add("hidden");
+  importArxivDialog.showModal();
+  arxivUrlInput.focus();
+});
+document.querySelector<HTMLButtonElement>("#cancel-arxiv-import")!.addEventListener("click", () => importArxivDialog.close());
+importArxivForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void importArxivPaper(arxivUrlInput.value);
+});
 documentTitle.addEventListener("dblclick", startDocumentRename);
 documentTitle.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && event.target === documentTitle) {
@@ -1785,11 +2277,14 @@ templateSelect.addEventListener("change", () => {
   }
   currentDraft.templateId = templateId;
   activeLatexFile = "source";
+  activeProjectFilePath = null;
+  currentDraft.mainFilePath = currentDocumentFileName();
   updateDocument(LATEX_TEMPLATES[templateId].content);
   void saveDraftAndQueueSync(currentDraft);
   if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
   currentPdfUrl = null;
   compiledLatexSource = null;
+  compiledProjectFiles = {};
   lastCompileError = null;
   pdfPreview.removeAttribute("src");
   downloadPdfButton.classList.add("hidden");
@@ -1804,9 +2299,16 @@ document.querySelector<HTMLButtonElement>("#cancel-conflict-review")!.addEventLi
 document.querySelector<HTMLButtonElement>("#apply-conflict-merge")!.addEventListener("click", () => void applyMergedConflict());
 document.querySelector("#download-button")!.addEventListener("click", () => {
   const isBibFile = activeDocument.format === "latex" && activeLatexFile === "bibliography";
-  const content = isBibFile ? editor.value : currentDraft.content;
-  const fileName = isBibFile ? "references.bib" : currentDocumentFileName();
-  const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
+  const projectPath = activeDocument.format === "latex"
+    ? activeLatexFile === "project" ? activeProjectFilePath : isBibFile ? externalBibliographyPath() : null
+    : undefined;
+  const projectFile = projectPath ? currentDraft.projectFiles?.[projectPath] : undefined;
+  const content = projectFile ? projectFile.data : isBibFile ? editor.value : currentDraft.content;
+  const fileName = projectPath?.split("/").at(-1) ?? (isBibFile ? "references.bib" : currentDocumentFileName());
+  const blob = content instanceof Uint8Array
+    ? new Blob([content], { type: projectFile?.mimeType ?? mimeTypeForPath(fileName) })
+    : new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = fileName;
@@ -1822,7 +2324,7 @@ downloadPdfButton.addEventListener("click", () => {
 });
 document.querySelector("#copy-markdown-button")!.addEventListener("click", async () => {
   const label = activeDocument.format === "latex"
-    ? activeLatexFile === "bibliography" ? "BibTeX bibliography" : "LaTeX source"
+    ? activeLatexFile === "project" ? activeProjectFilePath ?? "project file" : activeLatexFile === "bibliography" ? externalBibliographyPath() ?? "BibTeX bibliography" : "LaTeX source"
     : "Markdown source";
   try {
     await navigator.clipboard.writeText(editor.value);

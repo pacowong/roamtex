@@ -1,9 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
-type FakeDriveDocument = { id: string; name: string; mimeType: string; property: string; content: string; version: number; documentKey: string };
+type FakeDriveDocument = { id: string; name: string; mimeType: string; property: string; content: string; version: number; documentKey: string; projectArchive?: boolean; archiveData?: Uint8Array };
 type FakeDrive = { content: string; version: number; format?: "markdown" | "latex"; exists?: boolean; folderExists?: boolean; fileInFolder?: boolean; folderId?: string; fileName?: string; mimeType?: string; additionalDocuments?: FakeDriveDocument[] };
 
 async function installGoogleMocks(page: Page, drive: FakeDrive) {
+  const uploadSessions = new Map<string, { metadata: { name: string; mimeType: string; parents: string[]; appProperties: Record<string, string> }; fileId?: string }>();
+  let uploadSessionId = 0;
   await page.addInitScript(() => {
     Object.defineProperty(window, "google", {
       configurable: true,
@@ -91,6 +93,7 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
         paperAnywhereWorkspace: extra.property,
         paperAnywhereDocumentKey: extra.documentKey,
         paperAnywhereFolderId: selectedFolderId,
+        ...(extra.projectArchive ? { paperAnywhereProjectArchive: "latex-project-v1" } : {}),
       },
     }));
     const extraFile = (id: string) => additionalFiles.find((candidate) => candidate.id === id);
@@ -117,12 +120,15 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       const query = url.searchParams.get("q") ?? "";
       const isFolderQuery = query.includes("application/vnd.google-apps.folder");
       const isParentQuery = query.includes("in parents");
+      const isProjectArchiveQuery = query.includes("paperAnywhereProjectArchive");
       const keyQuery = query.match(/key='paperAnywhereDocumentKey' and value='([^']+)'/);
       const propertyQuery = query.match(/key='paperAnywhereWorkspace' and value='([^']+)'/);
       const files = isFolderQuery
         ? drive.folderExists === false ? [] : [folder]
+        : isProjectArchiveQuery
+          ? additionalFiles.filter((candidate) => candidate.appProperties.paperAnywhereProjectArchive === "latex-project-v1")
         : keyQuery
-          ? additionalFiles.filter((candidate) => candidate.appProperties.paperAnywhereDocumentKey === keyQuery[1])
+          ? additionalFiles.filter((candidate) => candidate.appProperties.paperAnywhereDocumentKey === keyQuery[1] && !candidate.appProperties.paperAnywhereProjectArchive)
           : propertyQuery
             ? [
                 ...(drive.exists === false || document.property !== propertyQuery[1] ? [] : [file]),
@@ -135,6 +141,13 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       return;
     }
     if (path === "/files" && request.method() === "POST") {
+      if (url.searchParams.get("uploadType") === "resumable") {
+        const metadata = JSON.parse(request.postData() ?? "{}") as { name: string; mimeType: string; parents: string[]; appProperties: Record<string, string> };
+        const id = `upload-session-${++uploadSessionId}`;
+        uploadSessions.set(id, { metadata });
+        await route.fulfill({ status: 200, headers: { ...cors, location: `https://www.googleapis.com/upload/drive/v3/files/${id}`, "access-control-expose-headers": "Location" } });
+        return;
+      }
       if (request.headers()["content-type"]?.startsWith("application/json")) {
         drive.folderExists = true;
         await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(folder) });
@@ -193,21 +206,85 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ...file, version: String(drive.version) }) });
       return;
     }
+    const resumableId = path.match(/^\/files\/(upload-session-\d+)$/)?.[1];
+    if (resumableId && request.method() === "PUT") {
+      const session = uploadSessions.get(resumableId);
+      if (!session) {
+        await route.fulfill({ status: 404, headers: cors });
+        return;
+      }
+      const bytes = new Uint8Array(request.postDataBuffer() ?? Buffer.alloc(0));
+      if (session.fileId) {
+        const existing = drive.additionalDocuments?.find((candidate) => candidate.id === session.fileId);
+        if (existing) {
+          existing.archiveData = bytes;
+          existing.version += 1;
+        }
+      } else {
+        const documentKey = session.metadata.appProperties.paperAnywhereDocumentKey ?? "";
+        const archive: FakeDriveDocument = {
+          id: `created-archive-${documentKey}`,
+          name: session.metadata.name,
+          mimeType: session.metadata.mimeType,
+          property: "",
+          content: "",
+          version: 1,
+          documentKey,
+          projectArchive: true,
+          archiveData: bytes,
+        };
+        drive.additionalDocuments ??= [];
+        drive.additionalDocuments.push(archive);
+        session.fileId = archive.id;
+      }
+      const saved = drive.additionalDocuments?.find((candidate) => candidate.id === session.fileId)!;
+      await route.fulfill({
+        status: 200,
+        headers: cors,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: saved.id,
+          name: saved.name,
+          mimeType: saved.mimeType,
+          version: String(saved.version),
+          parents: session.metadata.parents,
+          appProperties: session.metadata.appProperties,
+          webViewLink: `https://drive.google.test/file/d/${saved.id}`,
+        }),
+      });
+      return;
+    }
     const extraId = path.match(/^\/files\/([^/]+)$/)?.[1];
     const additionalDocument = extraId ? drive.additionalDocuments?.find((candidate) => candidate.id === decodeURIComponent(extraId)) : undefined;
     if (additionalDocument) {
       const currentExtraFile = extraFile(additionalDocument.id)!;
       if (request.method() === "GET" && url.searchParams.get("alt") === "media") {
-        await route.fulfill({ status: 200, headers: cors, contentType: `${additionalDocument.mimeType}; charset=utf-8`, body: additionalDocument.content });
+        const body = additionalDocument.projectArchive ? Buffer.from(additionalDocument.archiveData ?? new Uint8Array()) : additionalDocument.content;
+        await route.fulfill({ status: 200, headers: cors, contentType: `${additionalDocument.mimeType}; charset=utf-8`, body });
         return;
       }
       if (request.method() === "GET") {
         await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(currentExtraFile) });
         return;
       }
+      if (request.method() === "PATCH" && url.searchParams.get("uploadType") === "resumable") {
+        const id = `upload-session-${++uploadSessionId}`;
+        uploadSessions.set(id, {
+          metadata: {
+            name: additionalDocument.name,
+            mimeType: additionalDocument.mimeType,
+            parents: currentExtraFile.parents ?? [selectedFolderId],
+            appProperties: currentExtraFile.appProperties ?? {},
+          },
+          fileId: additionalDocument.id,
+        });
+        await route.fulfill({ status: 200, headers: { ...cors, location: `https://www.googleapis.com/upload/drive/v3/files/${id}`, "access-control-expose-headers": "Location" } });
+        return;
+      }
       if (request.method() === "PATCH" && request.headers()["content-type"]?.startsWith("application/json")) {
-        const metadata = JSON.parse(request.postData() ?? "{}") as { name?: string };
+        const metadata = JSON.parse(request.postData() ?? "{}") as { name?: string; appProperties?: Record<string, string> };
         if (metadata.name) additionalDocument.name = metadata.name;
+        if (metadata.appProperties) Object.assign(additionalDocument, { appProperties: metadata.appProperties });
         additionalDocument.version += 1;
         await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(extraFile(additionalDocument.id)) });
         return;
@@ -220,11 +297,17 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       }
     }
     if (path === `/files/${document.id}` && request.method() === "PATCH" && request.headers()["content-type"]?.startsWith("application/json")) {
-      const metadata = JSON.parse(request.postData() ?? "{}") as { appProperties?: { paperAnywhereFolderId?: string } };
+      const metadata = JSON.parse(request.postData() ?? "{}") as { appProperties?: Record<string, string> };
       if ("name" in metadata) {
         drive.fileName = (metadata as { name: string }).name;
         drive.version += 1;
         await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ...file, name: drive.fileName, version: String(drive.version) }) });
+        return;
+      }
+      if (metadata.appProperties?.paperAnywhereMainFilePath) {
+        drive.version += 1;
+        const updatedFile = { ...file, version: String(drive.version), appProperties: { ...file.appProperties, ...metadata.appProperties } };
+        await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(updatedFile) });
         return;
       }
       drive.folderId = url.searchParams.get("addParents") ?? metadata.appProperties?.paperAnywhereFolderId ?? drive.folderId ?? "paper-anywhere-folder";
@@ -415,6 +498,36 @@ test("creates a separate Drive file for a new paper with its own bibliography", 
   expect(createdPaper?.documentKey).toBeTruthy();
   expect(createdPaper?.content).toContain("\\bibliography{references}");
   expect(createdPaper?.content).toContain("paperdrive2026");
+});
+
+test("syncs uploaded LaTeX project files to Drive and loads them on a second device", async ({ page, browser }) => {
+  const drive: FakeDrive = { content: "# Shared notes", version: 1 };
+  await installGoogleMocks(page, drive);
+  await page.goto("/");
+  await page.getByRole("button", { name: "New document" }).click();
+  await page.locator("#new-document-name").fill("Assets Paper");
+  await page.locator("#new-document-format").selectOption("latex");
+  await page.getByRole("button", { name: "Create document" }).click();
+  await page.locator("#project-files-input").setInputFiles({
+    name: "plot.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"1\"/></svg>"),
+  });
+  await expect(page.getByText("plot.svg", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Connect Drive" }).click();
+
+  await expect.poll(() => drive.additionalDocuments?.filter((candidate) => candidate.projectArchive).length ?? 0).toBe(1);
+  const remoteArchive = drive.additionalDocuments!.find((candidate) => candidate.projectArchive)!;
+  expect(remoteArchive.archiveData?.byteLength).toBeGreaterThan(20);
+
+  const secondContext = await browser.newContext();
+  const secondPage = await secondContext.newPage();
+  await installGoogleMocks(secondPage, drive);
+  await secondPage.goto("/");
+  await secondPage.getByRole("button", { name: "Connect Drive" }).click();
+  await secondPage.locator(".file-nav").filter({ hasText: "Assets Paper" }).click();
+  await expect(secondPage.getByRole("button", { name: "Remove plot.svg" })).toBeVisible();
+  await secondContext.close();
 });
 
 test("syncs locally created papers to Drive after reconnecting", async ({ page, context }) => {

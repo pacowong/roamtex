@@ -143,6 +143,13 @@ export const DEFAULT_SIDEBAR_TITLES: Record<string, string> = {
 
 export type LatexTemplateId = "ieee" | "acm";
 
+export type LatexProjectFile = {
+  data: Uint8Array;
+  mimeType?: string;
+};
+
+export type LatexProjectFiles = Record<string, LatexProjectFile>;
+
 export const LATEX_TEMPLATES: Record<LatexTemplateId, { label: string; content: string }> = {
   ieee: { label: "IEEE Conference", content: IEEE_TEMPLATE },
   acm: { label: "ACM Conference", content: ACM_TEMPLATE },
@@ -160,6 +167,11 @@ export type StoredDraft = {
   folderId?: string | null;
   folderName?: string | null;
   templateId?: LatexTemplateId;
+  mainFilePath?: string;
+  projectFiles?: LatexProjectFiles;
+  baselineProjectFiles?: LatexProjectFiles;
+  projectArchiveId?: string | null;
+  projectArchiveVersion?: string | null;
   format?: DocumentFormat;
   propertyValue?: string;
   createdAt?: number;
@@ -180,6 +192,9 @@ export type DriveFile = {
 export type PendingConflict = {
   content: string;
   version: string;
+  projectFiles?: LatexProjectFiles;
+  projectArchiveId?: string | null;
+  projectArchiveVersion?: string | null;
 };
 
 export function createDraft(document: DocumentDefinition): StoredDraft {

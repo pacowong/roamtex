@@ -8,6 +8,9 @@ export type GoogleDriveConfig = {
   folderIdProperty: string;
   appPropertyKey: string;
   documentKeyProperty: string;
+  projectArchivePropertyKey: string;
+  projectArchivePropertyValue: string;
+  mainFilePathPropertyKey: string;
 };
 
 export class DriveAuthExpiredError extends Error {
@@ -58,7 +61,7 @@ export class GoogleDriveClient {
   }
 
   async findDocument(document: DocumentDefinition): Promise<DriveFile | null> {
-    const query = `appProperties has { key='${this.config.documentKeyProperty}' and value='${document.key}' } and trashed=false`;
+    const query = `appProperties has { key='${this.config.documentKeyProperty}' and value='${document.key}' } and mimeType!='application/zip' and trashed=false`;
     const params = new URLSearchParams({
       q: query,
       pageSize: "5",
@@ -78,6 +81,18 @@ export class GoogleDriveClient {
     });
     const legacyMatch = await this.request<{ files?: DriveFile[] }>(`/files?${legacyParams}`);
     return legacyMatch.files?.[0] ?? null;
+  }
+
+  async findProjectArchive(documentKey: string): Promise<DriveFile | null> {
+    const query = `appProperties has { key='${this.config.documentKeyProperty}' and value='${documentKey}' } and appProperties has { key='${this.config.projectArchivePropertyKey}' and value='${this.config.projectArchivePropertyValue}' } and trashed=false`;
+    const params = new URLSearchParams({
+      q: query,
+      pageSize: "5",
+      orderBy: "modifiedTime desc",
+      fields: `files(${FILE_FIELDS})`,
+    });
+    const result = await this.request<{ files?: DriveFile[] }>(`/files?${params}`);
+    return result.files?.[0] ?? null;
   }
 
   async listDocuments(): Promise<DriveFile[]> {
@@ -114,6 +129,16 @@ export class GoogleDriveClient {
     });
   }
 
+  async updateMainFilePath(file: DriveFile, mainFilePath: string): Promise<DriveFile> {
+    const params = new URLSearchParams({ fields: FILE_FIELDS });
+    const appProperties = { ...file.appProperties, [this.config.mainFilePathPropertyKey]: mainFilePath };
+    return this.request<DriveFile>(`/files/${encodeURIComponent(file.id)}?${params}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
+      body: JSON.stringify({ appProperties }),
+    });
+  }
+
   async getFile(fileId: string): Promise<DriveFile> {
     const params = new URLSearchParams({ fields: FILE_FIELDS });
     return this.request<DriveFile>(`/files/${encodeURIComponent(fileId)}?${params}`);
@@ -142,7 +167,33 @@ export class GoogleDriveClient {
     return response.text();
   }
 
-  async createDocument(document: DocumentDefinition, fileName: string, content: string, folder: DriveFile): Promise<DriveFile> {
+  async readBinaryContent(fileId: string): Promise<Uint8Array> {
+    const response = await this.fetch(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`);
+    if (!response.ok) throw new Error(`Could not download the Google Drive project files (${response.status}).`);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
+  async createProjectArchive(document: DocumentDefinition, fileName: string, data: Uint8Array, folder: DriveFile): Promise<DriveFile> {
+    const metadata = {
+      name: `${fileName.replace(/\.tex$/i, "")}.roamtex.zip`,
+      mimeType: "application/zip",
+      parents: [folder.id],
+      description: `${document.title} LaTeX project files created by RoamTeX.`,
+      appProperties: {
+        [this.config.folderIdProperty]: folder.id,
+        [this.config.documentKeyProperty]: document.key,
+        [this.config.projectArchivePropertyKey]: this.config.projectArchivePropertyValue,
+      },
+    };
+    return this.uploadResumable(`/files?fields=${encodeURIComponent(FILE_FIELDS)}`, "POST", metadata, data, "application/zip");
+  }
+
+  async updateProjectArchive(fileId: string, data: Uint8Array): Promise<DriveFile> {
+    await this.uploadResumable(`/files/${encodeURIComponent(fileId)}`, "PATCH", {}, data, "application/zip");
+    return this.getFile(fileId);
+  }
+
+  async createDocument(document: DocumentDefinition, fileName: string, content: string, folder: DriveFile, mainFilePath?: string): Promise<DriveFile> {
     const boundary = `paper_anywhere_${crypto.randomUUID().replaceAll("-", "")}`;
     const metadata = {
       name: fileName,
@@ -153,6 +204,7 @@ export class GoogleDriveClient {
         [this.config.appPropertyKey]: document.propertyValue,
         [this.config.folderIdProperty]: folder.id,
         [this.config.documentKeyProperty]: document.key,
+        ...(mainFilePath ? { [this.config.mainFilePathPropertyKey]: mainFilePath } : {}),
       },
     };
     const body = [
@@ -180,6 +232,35 @@ export class GoogleDriveClient {
       body: content,
     });
     return this.getFile(fileId);
+  }
+
+  private async uploadResumable(path: string, method: "POST" | "PATCH", metadata: object, data: Uint8Array, mimeType: string): Promise<DriveFile> {
+    const startUrl = `${DRIVE_UPLOAD_API}${path}${path.includes("?") ? "&" : "?"}uploadType=resumable`;
+    const start = await this.fetch(startUrl, {
+      method,
+      headers: {
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Type": mimeType,
+        "X-Upload-Content-Length": String(data.byteLength),
+      },
+      body: JSON.stringify(metadata),
+    });
+    if (!start.ok) {
+      const body = await start.json().catch(() => null) as { error?: { message?: string } } | null;
+      throw new Error(body?.error?.message ?? `Google Drive could not start the project upload (${start.status}).`);
+    }
+    const uploadUrl = start.headers.get("Location");
+    if (!uploadUrl) throw new Error("Google Drive did not provide a project upload URL.");
+    const uploaded = await this.fetch(uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": mimeType },
+      body: new Blob([data], { type: mimeType }),
+    });
+    if (!uploaded.ok) {
+      const body = await uploaded.json().catch(() => null) as { error?: { message?: string } } | null;
+      throw new Error(body?.error?.message ?? `Google Drive could not save the project files (${uploaded.status}).`);
+    }
+    return uploaded.json() as Promise<DriveFile>;
   }
 
   private async fetch(url: string, init: RequestInit = {}): Promise<Response> {
