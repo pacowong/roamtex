@@ -1,4 +1,4 @@
-import type { DocumentDefinition, DriveFile } from "./document-model";
+import { LATEX_PROPERTY_VALUE, MARKDOWN_PROPERTY_VALUE, type DocumentDefinition, type DriveFile } from "./document-model";
 
 export type GoogleDriveConfig = {
   appFolderName: string;
@@ -7,6 +7,7 @@ export type GoogleDriveConfig = {
   workspacePropertyValue: string;
   folderIdProperty: string;
   appPropertyKey: string;
+  documentKeyProperty: string;
 };
 
 export class DriveAuthExpiredError extends Error {
@@ -57,15 +58,46 @@ export class GoogleDriveClient {
   }
 
   async findDocument(document: DocumentDefinition): Promise<DriveFile | null> {
-    const query = `mimeType='${document.mimeType}' and appProperties has { key='${this.config.appPropertyKey}' and value='${document.propertyValue}' } and trashed=false`;
+    const query = `appProperties has { key='${this.config.documentKeyProperty}' and value='${document.key}' } and trashed=false`;
     const params = new URLSearchParams({
       q: query,
-      pageSize: "10",
+      pageSize: "5",
       orderBy: "modifiedTime desc",
       fields: `files(${FILE_FIELDS})`,
     });
-    const result = await this.request<{ files?: DriveFile[] }>(`/files?${params}`);
-    return result.files?.[0] ?? null;
+    const exactMatch = await this.request<{ files?: DriveFile[] }>(`/files?${params}`);
+    if (exactMatch.files?.[0]) return exactMatch.files[0];
+
+    if (document.key !== "markdown-sync-test" && document.key !== "research-paper") return null;
+    const legacyQuery = `name='${document.fileName}' and mimeType='${document.mimeType}' and appProperties has { key='${this.config.appPropertyKey}' and value='${document.propertyValue}' } and trashed=false`;
+    const legacyParams = new URLSearchParams({
+      q: legacyQuery,
+      pageSize: "5",
+      orderBy: "modifiedTime desc",
+      fields: `files(${FILE_FIELDS})`,
+    });
+    const legacyMatch = await this.request<{ files?: DriveFile[] }>(`/files?${legacyParams}`);
+    return legacyMatch.files?.[0] ?? null;
+  }
+
+  async listDocuments(): Promise<DriveFile[]> {
+    const files = new Map<string, DriveFile>();
+    for (const propertyValue of [MARKDOWN_PROPERTY_VALUE, LATEX_PROPERTY_VALUE]) {
+      let pageToken: string | undefined;
+      do {
+        const params = new URLSearchParams({
+          q: `appProperties has { key='${this.config.appPropertyKey}' and value='${propertyValue}' } and trashed=false`,
+          pageSize: "1000",
+          orderBy: "modifiedTime desc",
+          fields: `nextPageToken,files(${FILE_FIELDS})`,
+        });
+        if (pageToken) params.set("pageToken", pageToken);
+        const result = await this.request<{ files?: DriveFile[]; nextPageToken?: string }>(`/files?${params}`);
+        for (const file of result.files ?? []) files.set(file.id, file);
+        pageToken = result.nextPageToken;
+      } while (pageToken);
+    }
+    return [...files.values()];
   }
 
   async assignToFolder(file: DriveFile, folder: DriveFile): Promise<DriveFile> {
@@ -120,6 +152,7 @@ export class GoogleDriveClient {
       appProperties: {
         [this.config.appPropertyKey]: document.propertyValue,
         [this.config.folderIdProperty]: folder.id,
+        [this.config.documentKeyProperty]: document.key,
       },
     };
     const body = [

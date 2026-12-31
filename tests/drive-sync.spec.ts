@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
-type FakeDrive = { content: string; version: number; format?: "markdown" | "latex"; exists?: boolean; folderExists?: boolean; fileInFolder?: boolean; folderId?: string; fileName?: string; mimeType?: string };
+type FakeDriveDocument = { id: string; name: string; mimeType: string; property: string; content: string; version: number; documentKey: string };
+type FakeDrive = { content: string; version: number; format?: "markdown" | "latex"; exists?: boolean; folderExists?: boolean; fileInFolder?: boolean; folderId?: string; fileName?: string; mimeType?: string; additionalDocuments?: FakeDriveDocument[] };
 
 async function installGoogleMocks(page: Page, drive: FakeDrive) {
   await page.addInitScript(() => {
@@ -78,6 +79,21 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
         ...(drive.fileInFolder === false ? {} : { paperAnywhereFolderId: selectedFolderId }),
       },
     };
+    const additionalFiles = (drive.additionalDocuments ?? []).map((extra) => ({
+      id: extra.id,
+      name: extra.name,
+      mimeType: extra.mimeType,
+      version: String(extra.version),
+      modifiedTime: "2026-12-30T00:00:00Z",
+      webViewLink: `https://drive.google.test/file/d/${extra.id}`,
+      parents: [selectedFolderId],
+      appProperties: {
+        paperAnywhereWorkspace: extra.property,
+        paperAnywhereDocumentKey: extra.documentKey,
+        paperAnywhereFolderId: selectedFolderId,
+      },
+    }));
+    const extraFile = (id: string) => additionalFiles.find((candidate) => candidate.id === id);
     const folder = {
       id: "paper-anywhere-folder",
       name: "Paper Anywhere",
@@ -101,8 +117,17 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       const query = url.searchParams.get("q") ?? "";
       const isFolderQuery = query.includes("application/vnd.google-apps.folder");
       const isParentQuery = query.includes("in parents");
+      const keyQuery = query.match(/key='paperAnywhereDocumentKey' and value='([^']+)'/);
+      const propertyQuery = query.match(/key='paperAnywhereWorkspace' and value='([^']+)'/);
       const files = isFolderQuery
         ? drive.folderExists === false ? [] : [folder]
+        : keyQuery
+          ? additionalFiles.filter((candidate) => candidate.appProperties.paperAnywhereDocumentKey === keyQuery[1])
+          : propertyQuery
+            ? [
+                ...(drive.exists === false || document.property !== propertyQuery[1] ? [] : [file]),
+                ...additionalFiles.filter((candidate) => candidate.appProperties.paperAnywhereWorkspace === propertyQuery[1]),
+              ]
         : isParentQuery
           ? drive.exists === false || drive.fileInFolder === false ? [] : [file]
           : drive.exists === false ? [] : [file];
@@ -117,10 +142,48 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       }
       const body = request.postData() ?? "";
       const boundary = request.headers()["content-type"]?.match(/boundary=([^;]+)/)?.[1] ?? "";
-      const mediaMarker = `Content-Type: ${document.mediaType}; charset=UTF-8\r\n\r\n`;
+      const metadataStart = body.indexOf("\r\n\r\n") + 4;
+      const metadataEnd = body.indexOf(`\r\n--${boundary}`, metadataStart);
+      const metadata = JSON.parse(body.slice(metadataStart, metadataEnd)) as {
+        name: string;
+        mimeType: string;
+        parents: string[];
+        appProperties: Record<string, string>;
+      };
+      const mediaMarker = `Content-Type: ${metadata.mimeType}; charset=UTF-8\r\n\r\n`;
       const contentStart = body.indexOf(mediaMarker) + mediaMarker.length;
       const contentEnd = body.lastIndexOf(`\r\n--${boundary}--`);
-      drive.content = body.slice(contentStart, contentEnd);
+      const content = body.slice(contentStart, contentEnd);
+      const documentKey = metadata.appProperties.paperAnywhereDocumentKey;
+      if (documentKey !== "markdown-sync-test" && documentKey !== "research-paper") {
+        const additionalDocument: FakeDriveDocument = {
+          id: `created-${documentKey}`,
+          name: metadata.name,
+          mimeType: metadata.mimeType,
+          property: metadata.appProperties.paperAnywhereWorkspace,
+          documentKey,
+          content,
+          version: 1,
+        };
+        drive.additionalDocuments ??= [];
+        drive.additionalDocuments.push(additionalDocument);
+        await route.fulfill({
+          status: 200,
+          headers: cors,
+          contentType: "application/json",
+          body: JSON.stringify({
+            id: additionalDocument.id,
+            name: additionalDocument.name,
+            mimeType: additionalDocument.mimeType,
+            version: String(additionalDocument.version),
+            parents: metadata.parents,
+            appProperties: metadata.appProperties,
+            webViewLink: `https://drive.google.test/file/d/${additionalDocument.id}`,
+          }),
+        });
+        return;
+      }
+      drive.content = content;
       drive.version = Math.max(1, drive.version + 1);
       drive.exists = true;
       drive.fileInFolder = true;
@@ -129,6 +192,32 @@ async function installGoogleMocks(page: Page, drive: FakeDrive) {
       drive.mimeType = document.mimeType;
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ...file, version: String(drive.version) }) });
       return;
+    }
+    const extraId = path.match(/^\/files\/([^/]+)$/)?.[1];
+    const additionalDocument = extraId ? drive.additionalDocuments?.find((candidate) => candidate.id === decodeURIComponent(extraId)) : undefined;
+    if (additionalDocument) {
+      const currentExtraFile = extraFile(additionalDocument.id)!;
+      if (request.method() === "GET" && url.searchParams.get("alt") === "media") {
+        await route.fulfill({ status: 200, headers: cors, contentType: `${additionalDocument.mimeType}; charset=utf-8`, body: additionalDocument.content });
+        return;
+      }
+      if (request.method() === "GET") {
+        await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(currentExtraFile) });
+        return;
+      }
+      if (request.method() === "PATCH" && request.headers()["content-type"]?.startsWith("application/json")) {
+        const metadata = JSON.parse(request.postData() ?? "{}") as { name?: string };
+        if (metadata.name) additionalDocument.name = metadata.name;
+        additionalDocument.version += 1;
+        await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(extraFile(additionalDocument.id)) });
+        return;
+      }
+      if (request.method() === "PATCH") {
+        additionalDocument.content = request.postData() ?? "";
+        additionalDocument.version += 1;
+        await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(extraFile(additionalDocument.id)) });
+        return;
+      }
     }
     if (path === `/files/${document.id}` && request.method() === "PATCH" && request.headers()["content-type"]?.startsWith("application/json")) {
       const metadata = JSON.parse(request.postData() ?? "{}") as { appProperties?: { paperAnywhereFolderId?: string } };
@@ -222,6 +311,122 @@ test("creates and syncs the LaTeX source as a separate Drive file", async ({ pag
   await expect.poll(() => drive.fileName).toBe("Field Experiments.tex");
   await expect(page.locator("#latex-nav-title")).toHaveText("Field Experiments");
   await expect(page.locator("#save-label")).toHaveText("Synced with Drive");
+});
+
+test("keeps multiple LaTeX papers and their bibliographies separate across reloads", async ({ page }) => {
+  await page.goto("/");
+
+  const createLatexDocument = async (title: string) => {
+    await page.getByRole("button", { name: "New document" }).click();
+    await page.locator("#new-document-name").fill(title);
+    await page.locator("#new-document-format").selectOption("latex");
+    await page.getByRole("button", { name: "Create document" }).click();
+    await expect(page.locator("#document-title")).toHaveText(title);
+    await page.getByRole("tab", { name: "references.bib" }).click();
+  };
+
+  await createLatexDocument("Paper Alpha");
+  const alphaBibliography = page.getByRole("textbox", { name: "BibTeX source" });
+  await alphaBibliography.fill("@article{alpha2026,\n  title = {Alpha reference},\n  year = {2026}\n}");
+
+  await createLatexDocument("Paper Beta");
+  const betaBibliography = page.getByRole("textbox", { name: "BibTeX source" });
+  await betaBibliography.fill("@article{beta2026,\n  title = {Beta reference},\n  year = {2026}\n}");
+
+  const alphaNavigation = page.locator(".file-nav").filter({ hasText: "Paper Alpha" });
+  const betaNavigation = page.locator(".file-nav").filter({ hasText: "Paper Beta" });
+  await alphaNavigation.click();
+  await page.getByRole("tab", { name: "references.bib" }).click();
+  await expect(page.getByRole("textbox", { name: "BibTeX source" })).toHaveValue(/alpha2026/);
+  await expect(page.getByRole("textbox", { name: "BibTeX source" })).not.toHaveValue(/beta2026/);
+
+  await betaNavigation.click();
+  await page.getByRole("tab", { name: "references.bib" }).click();
+  await expect(page.getByRole("textbox", { name: "BibTeX source" })).toHaveValue(/beta2026/);
+  await expect(page.getByRole("textbox", { name: "BibTeX source" })).not.toHaveValue(/alpha2026/);
+
+  await page.reload();
+  await expect(page.locator(".file-nav").filter({ hasText: "Paper Alpha" })).toBeVisible();
+  await expect(page.locator(".file-nav").filter({ hasText: "Paper Beta" })).toBeVisible();
+  await page.locator(".file-nav").filter({ hasText: "Paper Alpha" }).click();
+  await page.getByRole("tab", { name: "references.bib" }).click();
+  await expect(page.getByRole("textbox", { name: "BibTeX source" })).toHaveValue(/alpha2026/);
+  await expect(page.getByRole("textbox", { name: "BibTeX source" })).not.toHaveValue(/beta2026/);
+});
+
+test("creates a separate Drive file for a new paper with its own bibliography", async ({ page }) => {
+  const drive: FakeDrive = { content: "# Existing notes", version: 1 };
+  await installGoogleMocks(page, drive);
+  await page.goto("/");
+  await page.getByRole("button", { name: "New document" }).click();
+  await page.locator("#new-document-name").fill("My New Paper");
+  await page.locator("#new-document-format").selectOption("latex");
+  await page.getByRole("button", { name: "Create document" }).click();
+  await expect(page.locator("#document-title")).toHaveText("My New Paper");
+  await page.getByRole("tab", { name: "references.bib" }).click();
+  const citation = "@article{paperdrive2026, title={This paper's reference}, year={2026}}";
+  await page.getByRole("textbox", { name: "BibTeX source" }).fill(citation);
+  await page.getByRole("button", { name: "Connect Drive" }).click();
+
+  await expect.poll(() => drive.additionalDocuments?.length ?? 0).toBe(1);
+  const createdPaper = drive.additionalDocuments?.[0];
+  expect(createdPaper?.name).toBe("My New Paper.tex");
+  expect(createdPaper?.documentKey).toBeTruthy();
+  expect(createdPaper?.content).toContain("\\bibliography{references}");
+  expect(createdPaper?.content).toContain("paperdrive2026");
+});
+
+test("syncs locally created papers to Drive after reconnecting", async ({ page, context }) => {
+  const drive: FakeDrive = { content: "", version: 0, exists: false, folderExists: false };
+  await installGoogleMocks(page, drive);
+  await page.goto("/");
+  await context.setOffline(true);
+
+  const createPaper = async (title: string, key: string) => {
+    await page.getByRole("button", { name: "New document" }).click();
+    await page.locator("#new-document-name").fill(title);
+    await page.locator("#new-document-format").selectOption("latex");
+    await page.getByRole("button", { name: "Create document" }).click();
+    await page.getByRole("tab", { name: "references.bib" }).click();
+    await page.getByRole("textbox", { name: "BibTeX source" }).fill(`@article{${key}, title={${title} reference}, year={2026}}`);
+  };
+
+  await createPaper("Offline Alpha", "offlinealpha2026");
+  await createPaper("Offline Beta", "offlinebeta2026");
+  await context.setOffline(false);
+  await page.getByRole("button", { name: "Connect Drive" }).click();
+
+  await expect.poll(() => drive.additionalDocuments?.length ?? 0).toBe(2);
+  expect(drive.additionalDocuments?.map(({ name }) => name).sort()).toEqual(["Offline Alpha.tex", "Offline Beta.tex"]);
+  expect(drive.additionalDocuments?.find(({ name }) => name === "Offline Alpha.tex")?.content).toContain("offlinealpha2026");
+  expect(drive.additionalDocuments?.find(({ name }) => name === "Offline Beta.tex")?.content).toContain("offlinebeta2026");
+});
+
+test("discovers and syncs another device's LaTeX document from Drive", async ({ page }) => {
+  const sharedPaper: FakeDriveDocument = {
+    id: "shared-paper-file",
+    name: "Shared Project.tex",
+    mimeType: "text/plain",
+    property: "latex-paper-v1",
+    documentKey: "shared-project-key",
+    content: "\\begin{filecontents*}{references.bib}\n@article{shared2026, title={Shared reference}, year={2026}}\n\\end{filecontents*}\n\\documentclass{article}\n\\begin{document}\nShared paper\\end{document}",
+    version: 4,
+  };
+  const drive: FakeDrive = { content: "# Notes", version: 1, additionalDocuments: [sharedPaper] };
+  await installGoogleMocks(page, drive);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect Drive" }).click();
+
+  const paperNavigation = page.locator(".file-nav").filter({ hasText: "Shared Project" });
+  await expect(paperNavigation).toBeVisible();
+  await paperNavigation.click();
+  const editor = page.getByRole("textbox", { name: "LaTeX source" });
+  await expect(editor).toHaveValue(sharedPaper.content);
+  await editor.fill(`${sharedPaper.content}\n% Updated on this device`);
+  await expect.poll(() => sharedPaper.content).toContain("% Updated on this device");
+
+  await page.getByRole("tab", { name: "references.bib" }).click();
+  await expect(page.getByRole("textbox", { name: "BibTeX source" })).toHaveValue(/shared2026/);
 });
 
 test("renames a document from its title and loads that name on another device", async ({ page, browser }) => {

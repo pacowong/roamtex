@@ -26,6 +26,10 @@ test("fits a phone-sized viewport without horizontal scrolling", async ({ page }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await expect(page.getByRole("textbox", { name: "Markdown source" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New document" })).toBeVisible();
+  await page.getByRole("button", { name: "New document" }).click();
+  await expect(page.getByRole("dialog", { name: "Create a document" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
   const overflows = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(overflows).toBe(false);
 });

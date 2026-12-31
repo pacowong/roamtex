@@ -1,4 +1,6 @@
-export type DocumentKey = DocumentDefinition["key"];
+export type DocumentKey = string;
+export type DocumentFormat = "markdown" | "latex";
+type BuiltinDocumentKey = "markdown-sync-test" | "research-paper";
 
 export const MARKDOWN_PROPERTY_VALUE = "markdown-sync-pilot-v1";
 export const LATEX_PROPERTY_VALUE = "latex-paper-v1";
@@ -100,16 +102,16 @@ Summarize the paper's contributions and limitations.
 `;
 
 export type DocumentDefinition = {
-  key: "markdown-sync-test" | "research-paper";
+  key: DocumentKey;
   title: string;
   fileName: string;
   mimeType: string;
   propertyValue: string;
-  format: "markdown" | "latex";
+  format: DocumentFormat;
   defaultContent: string;
 };
 
-export const DOCUMENTS: Record<DocumentDefinition["key"], DocumentDefinition> = {
+export const DOCUMENTS: Record<BuiltinDocumentKey, DocumentDefinition> = {
   "markdown-sync-test": {
     key: "markdown-sync-test",
     title: "Markdown sync test",
@@ -130,7 +132,11 @@ export const DOCUMENTS: Record<DocumentDefinition["key"], DocumentDefinition> = 
   },
 };
 
-export const DEFAULT_SIDEBAR_TITLES: Record<DocumentDefinition["key"], string> = {
+export function isBuiltinDocumentKey(key: DocumentKey): key is BuiltinDocumentKey {
+  return Object.hasOwn(DOCUMENTS, key);
+}
+
+export const DEFAULT_SIDEBAR_TITLES: Record<string, string> = {
   "markdown-sync-test": "Markdown",
   "research-paper": "Research paper",
 };
@@ -143,7 +149,7 @@ export const LATEX_TEMPLATES: Record<LatexTemplateId, { label: string; content: 
 };
 
 export type StoredDraft = {
-  key: DocumentDefinition["key"];
+  key: DocumentKey;
   content: string;
   baselineContent: string;
   fileId: string | null;
@@ -154,6 +160,9 @@ export type StoredDraft = {
   folderId?: string | null;
   folderName?: string | null;
   templateId?: LatexTemplateId;
+  format?: DocumentFormat;
+  propertyValue?: string;
+  createdAt?: number;
   updatedAt: number;
 };
 
@@ -186,14 +195,60 @@ export function createDraft(document: DocumentDefinition): StoredDraft {
     folderId: null,
     folderName: null,
     templateId: document.format === "latex" ? "ieee" : undefined,
+    format: document.format,
+    propertyValue: document.propertyValue,
+    createdAt: Date.now(),
     updatedAt: Date.now(),
   };
 }
 
 export function sidebarTitleFor(key: DocumentKey, draft: StoredDraft | null): string {
-  const definition = DOCUMENTS[key];
-  if (!draft?.fileName || draft.fileName === definition.fileName) return DEFAULT_SIDEBAR_TITLES[key];
+  const definition = isBuiltinDocumentKey(key) ? DOCUMENTS[key] : undefined;
+  if (!definition) return draft?.title ?? draft?.fileName?.replace(/\.(?:tex|md)$/i, "") ?? "Untitled document";
+  if (!draft?.fileName || draft.fileName === definition.fileName) return DEFAULT_SIDEBAR_TITLES[key] ?? definition.title;
   return draft.title ?? draft.fileName.replace(/\.(?:tex|md)$/i, "");
+}
+
+export function normalizeDocumentTitle(input: string): string {
+  return input.trim()
+    .replace(/\.(?:tex|md)$/i, "")
+    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, " ")
+    .replace(/\s+/g, " ")
+    .slice(0, 100)
+    .trim();
+}
+
+export function createDocumentDefinition(titleInput: string, format: DocumentFormat, key: DocumentKey): DocumentDefinition {
+  const title = normalizeDocumentTitle(titleInput) || (format === "latex" ? "Research paper" : "Notes");
+  const templateId: LatexTemplateId = "ieee";
+  const extension = format === "latex" ? ".tex" : ".md";
+  const defaultContent = format === "latex"
+    ? LATEX_TEMPLATES[templateId].content.replaceAll("A Sample Research Paper", title)
+    : `# ${title}\n\nStart writing here.\n`;
+  return {
+    key,
+    title,
+    fileName: `${title}${extension}`,
+    mimeType: format === "latex" ? "text/plain" : "text/markdown",
+    propertyValue: format === "latex" ? LATEX_PROPERTY_VALUE : MARKDOWN_PROPERTY_VALUE,
+    format,
+    defaultContent,
+  };
+}
+
+export function documentDefinitionFromDraft(draft: StoredDraft): DocumentDefinition {
+  const existing = isBuiltinDocumentKey(draft.key) ? DOCUMENTS[draft.key] : undefined;
+  if (existing) return existing;
+  const format = draft.format ?? (draft.fileName?.toLowerCase().endsWith(".md") ? "markdown" : "latex");
+  return {
+    key: draft.key,
+    title: draft.title ?? draft.fileName?.replace(/\.(?:tex|md)$/i, "") ?? "Untitled document",
+    fileName: draft.fileName ?? (format === "latex" ? "Research paper.tex" : "Notes.md"),
+    mimeType: format === "latex" ? "text/plain" : "text/markdown",
+    propertyValue: draft.propertyValue ?? (format === "latex" ? LATEX_PROPERTY_VALUE : MARKDOWN_PROPERTY_VALUE),
+    format,
+    defaultContent: draft.templateId === "acm" ? ACM_TEMPLATE : format === "latex" ? IEEE_TEMPLATE : DEFAULT_CONTENT,
+  };
 }
 
 const EMBEDDED_BIBLIOGRAPHY = /(\\begin\{filecontents\*?\}\{([^}]+\.bib)\})([\s\S]*?)(\\end\{filecontents\*?\})/i;

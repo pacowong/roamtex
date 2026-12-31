@@ -4,14 +4,20 @@ import workerUrl from "@siglum/engine/worker?url";
 import "./styles.css";
 import {
   createDraft,
-  DEFAULT_SIDEBAR_TITLES,
+  createDocumentDefinition,
   DOCUMENTS,
+  documentDefinitionFromDraft,
   extractEmbeddedBibliography,
+  isBuiltinDocumentKey,
+  LATEX_PROPERTY_VALUE,
   LATEX_TEMPLATES,
+  MARKDOWN_PROPERTY_VALUE,
   replaceEmbeddedBibliography,
+  normalizeDocumentTitle,
   sidebarTitleFor,
   titleFromFileName,
   type DocumentDefinition,
+  type DocumentFormat,
   type DocumentKey,
   type DriveFile,
   type LatexTemplateId,
@@ -32,6 +38,7 @@ const APP_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
 const APP_FOLDER_PROPERTY_VALUE = "workspace-folder-v1";
 const APP_PROPERTY_KEY = "paperAnywhereWorkspace";
 const APP_FOLDER_ID_PROPERTY = "paperAnywhereFolderId";
+const DOCUMENT_KEY_PROPERTY = "paperAnywhereDocumentKey";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
@@ -53,9 +60,8 @@ app.innerHTML = `
         <div class="sidebar-heading">YOUR WORKSPACE <button class="icon-button subtle" aria-label="More workspace options" title="More options" type="button"><svg viewBox="0 0 20 20"><circle cx="4" cy="10" r="1.4"/><circle cx="10" cy="10" r="1.4"/><circle cx="16" cy="10" r="1.4"/></svg></button></div>
         <button class="workspace-switcher" type="button"><span class="workspace-avatar">P</span><span class="workspace-name-wrap"><strong>Personal workspace</strong><small>Private to you</small></span><svg class="chevron" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button>
         <div class="nav-section-label">FILES</div>
-        <button class="file-nav active" id="markdown-nav" type="button"><span class="file-type-icon markdown-icon" aria-hidden="true">MD</span><span id="markdown-nav-title">Markdown</span><span class="file-nav-dot"></span></button>
-        <button class="file-nav" id="latex-nav" type="button"><span class="file-type-icon latex-icon" aria-hidden="true">TEX</span><span id="latex-nav-title">Research paper</span><span class="file-nav-dot"></span></button>
-        <button class="new-file-button" type="button" disabled title="More document types are coming soon"><span>＋</span> New document <span class="soon-label">SOON</span></button>
+        <div id="file-list" class="file-list" aria-label="Documents"></div>
+        <button class="new-file-button" id="new-document-button" type="button"><span>＋</span> New document</button>
         <div class="sidebar-spacer"></div>
 
         <section class="drive-card" aria-labelledby="drive-card-title">
@@ -70,6 +76,23 @@ app.innerHTML = `
 
         <div class="sidebar-footer"><span class="secure-lock"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></span><span>Saved on this device</span><span class="footer-separator">·</span><span>Private by default</span></div>
       </aside>
+
+      <dialog class="new-document-dialog" id="new-document-dialog" aria-labelledby="new-document-heading">
+        <form id="new-document-form">
+          <h2 id="new-document-heading">Create a document</h2>
+          <label for="new-document-name">Name</label>
+          <input id="new-document-name" name="title" type="text" maxlength="100" value="Untitled document" required>
+          <label for="new-document-format">Document type</label>
+          <select id="new-document-format" name="format">
+            <option value="latex">Research paper (LaTeX)</option>
+            <option value="markdown">Markdown</option>
+          </select>
+          <div class="new-document-actions">
+            <button class="button button-outline" id="cancel-new-document" type="button">Cancel</button>
+            <button class="button button-dark" type="submit">Create document</button>
+          </div>
+        </form>
+      </dialog>
 
       <main class="main-panel">
         <div class="document-heading">
@@ -134,8 +157,12 @@ const previewTab = document.querySelector<HTMLButtonElement>("#preview-tab")!;
 const latexFilebar = document.querySelector<HTMLElement>("#latex-filebar")!;
 const latexSourceFileTab = document.querySelector<HTMLButtonElement>("#latex-source-file-tab")!;
 const latexBibFileTab = document.querySelector<HTMLButtonElement>("#latex-bib-file-tab")!;
-const markdownNavTitle = document.querySelector<HTMLElement>("#markdown-nav-title")!;
-const latexNavTitle = document.querySelector<HTMLElement>("#latex-nav-title")!;
+const fileList = document.querySelector<HTMLElement>("#file-list")!;
+const newDocumentButton = document.querySelector<HTMLButtonElement>("#new-document-button")!;
+const newDocumentDialog = document.querySelector<HTMLDialogElement>("#new-document-dialog")!;
+const newDocumentForm = document.querySelector<HTMLFormElement>("#new-document-form")!;
+const newDocumentName = document.querySelector<HTMLInputElement>("#new-document-name")!;
+const newDocumentFormat = document.querySelector<HTMLSelectElement>("#new-document-format")!;
 const connectButton = document.querySelector<HTMLButtonElement>("#connect-button")!;
 const syncButton = document.querySelector<HTMLButtonElement>("#sync-button")!;
 const compileButton = document.querySelector<HTMLButtonElement>("#compile-button")!;
@@ -152,11 +179,13 @@ const toast = document.querySelector<HTMLElement>("#toast")!;
 let accessToken: string | null = null;
 let activeDocument = DOCUMENTS["markdown-sync-test"];
 let currentDraft: StoredDraft = createDraft(activeDocument);
+const documentRegistry = new Map<string, DocumentDefinition>(Object.values(DOCUMENTS).map((definition) => [definition.key, definition]));
+const draftsByKey = new Map<string, StoredDraft>();
 let activeLatexFile: "source" | "bibliography" = "source";
-let sidebarTitles = { ...DEFAULT_SIDEBAR_TITLES };
 let pendingConflict: PendingConflict | null = null;
 let saveTimer: number | undefined;
 let remoteCheckTimer: number | undefined;
+let remoteDocumentsCheckTimer: number | undefined;
 let isBusy = false;
 let isPreview = false;
 let isRenamingTitle = false;
@@ -187,6 +216,7 @@ const driveClient = new GoogleDriveClient(
     workspacePropertyValue: APP_FOLDER_PROPERTY_VALUE,
     folderIdProperty: APP_FOLDER_ID_PROPERTY,
     appPropertyKey: APP_PROPERTY_KEY,
+    documentKeyProperty: DOCUMENT_KEY_PROPERTY,
   },
 );
 const latexWorkspace = new LatexWorkspace(workerUrl);
@@ -200,6 +230,44 @@ function currentDocumentTitle() {
 
 function currentDocumentFileName() {
   return currentDraft.fileName ?? activeDocument.fileName;
+}
+
+function renderDocumentList() {
+  fileList.replaceChildren();
+  for (const definition of documentRegistry.values()) {
+    const draft = definition.key === currentDraft.key ? currentDraft : draftsByKey.get(definition.key) ?? null;
+    const isMarkdownDefault = definition.key === "markdown-sync-test";
+    const isLatexDefault = definition.key === "research-paper";
+    const button = document.createElement("button");
+    button.className = `file-nav${definition.key === activeDocument.key ? " active" : ""}`;
+    button.type = "button";
+    button.dataset.documentKey = definition.key;
+    button.id = isMarkdownDefault ? "markdown-nav" : isLatexDefault ? "latex-nav" : `document-nav-${definition.key}`;
+    const icon = document.createElement("span");
+    icon.className = `file-type-icon ${definition.format === "latex" ? "latex-icon" : "markdown-icon"}`;
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = definition.format === "latex" ? "TEX" : "MD";
+    const title = document.createElement("span");
+    title.id = isMarkdownDefault ? "markdown-nav-title" : isLatexDefault ? "latex-nav-title" : `document-title-${definition.key}`;
+    title.textContent = sidebarTitleFor(definition.key, draft);
+    const dot = document.createElement("span");
+    dot.className = "file-nav-dot";
+    button.append(icon, title, dot);
+    fileList.append(button);
+  }
+}
+
+function updateRegisteredDefinition(draft: StoredDraft) {
+  if (isBuiltinDocumentKey(draft.key)) return;
+  const current = documentRegistry.get(draft.key);
+  if (!current) return;
+  const updated = {
+    ...current,
+    title: draft.title ?? current.title,
+    fileName: draft.fileName ?? current.fileName,
+  };
+  documentRegistry.set(draft.key, updated);
+  if (activeDocument.key === draft.key) activeDocument = updated;
 }
 
 function selectLatexFile(file: "source" | "bibliography") {
@@ -220,9 +288,7 @@ function updateActiveDocumentUI() {
     compiledLatexSource = null;
     pdfPreview.removeAttribute("src");
   }
-  sidebarTitles[activeDocument.key] = sidebarTitleFor(activeDocument.key, currentDraft);
-  markdownNavTitle.textContent = sidebarTitles["markdown-sync-test"];
-  latexNavTitle.textContent = sidebarTitles["research-paper"];
+  renderDocumentList();
   document.querySelector("#breadcrumb-document-title")!.textContent = currentDocumentTitle();
   documentTitle.textContent = currentDocumentTitle();
   documentTitle.setAttribute("aria-label", `${currentDocumentTitle()}. Double-click to rename.`);
@@ -237,8 +303,6 @@ function updateActiveDocumentUI() {
   document.querySelector("#workspace-tip")!.innerHTML = isLatex
     ? "<strong>Write and compile locally.</strong> Edit citations in the <code>references.bib</code> tab; they sync with the paper file. Cached projects can compile offline."
     : "<strong>Write anywhere.</strong> Documents save locally and sync with Google Drive when connected.";
-  document.querySelector("#markdown-nav")!.classList.toggle("active", !isLatex);
-  document.querySelector("#latex-nav")!.classList.toggle("active", isLatex);
   templateControl.classList.toggle("hidden", !isLatex);
   compileButton.classList.toggle("hidden", !isLatex);
   latexFilebar.classList.toggle("hidden", !isLatex || isPreview);
@@ -262,6 +326,7 @@ function updateActiveDocumentUI() {
 
 function updateDocumentInteractivity() {
   const loading = isLoadingDriveDocument || isSwitchingDocument || isResolvingConflict;
+  newDocumentButton.disabled = isBusy || isSwitchingDocument || isRenamingTitle || Boolean(pendingConflict);
   editor.readOnly = loading;
   latexSourceFileTab.disabled = loading;
   latexBibFileTab.disabled = loading;
@@ -271,12 +336,7 @@ function updateDocumentInteractivity() {
 
 async function renameActiveDocument(input: string) {
   const extension = activeDocument.format === "latex" ? ".tex" : ".md";
-  const title = input.trim()
-    .replace(/\.(?:tex|md)$/i, "")
-    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, " ")
-    .replace(/\s+/g, " ")
-    .slice(0, 100)
-    .trim();
+  const title = normalizeDocumentTitle(input);
   if (!title || title === currentDocumentTitle()) {
     updateActiveDocumentUI();
     return;
@@ -287,12 +347,14 @@ async function renameActiveDocument(input: string) {
   const fileName = `${title}${extension}`;
   currentDraft.title = title;
   currentDraft.fileName = fileName;
+  updateRegisteredDefinition(currentDraft);
   updateActiveDocumentUI();
   try {
     await persistDraft();
   } catch (error) {
     currentDraft.title = previousTitle;
     currentDraft.fileName = previousFileName;
+    updateRegisteredDefinition(currentDraft);
     updateActiveDocumentUI();
     throw error;
   }
@@ -314,6 +376,7 @@ async function renameActiveDocument(input: string) {
   } catch (error) {
     currentDraft.title = previousTitle;
     currentDraft.fileName = previousFileName;
+    updateRegisteredDefinition(currentDraft);
     await persistDraft();
     updateActiveDocumentUI();
     setSyncStatus(errorMessage(error), "error");
@@ -465,7 +528,27 @@ async function renderPreview() {
 }
 
 const readDraft = (key: DocumentKey = activeDocument.key) => draftStore.read(key);
-const persistDraft = (draft: StoredDraft = currentDraft) => draftStore.save(draft);
+const persistDraft = async (draft: StoredDraft = currentDraft) => {
+  await draftStore.save(draft);
+  draftsByKey.set(draft.key, draft);
+};
+
+async function createNewDocument(titleInput: string, format: DocumentFormat) {
+  const title = normalizeDocumentTitle(titleInput);
+  if (!title) {
+    showToast("Enter a name for the new document.");
+    return;
+  }
+  if (pendingConflict || isBusy || isSwitchingDocument || isRenamingTitle) return;
+
+  const definition = createDocumentDefinition(title, format, crypto.randomUUID());
+  const draft = createDraft(definition);
+  await persistDraft(draft);
+  documentRegistry.set(definition.key, definition);
+  renderDocumentList();
+  newDocumentDialog.close();
+  await switchDocument(definition.key);
+}
 
 function saveDraftAndQueueSync(draft: StoredDraft = currentDraft) {
   return persistDraft(draft)
@@ -498,6 +581,8 @@ async function adoptRemote(file: DriveFile, content: string) {
   currentDraft.baselineFileName = currentDraft.fileName;
   currentDraft.content = content;
   currentDraft.baselineContent = content;
+  if (activeDocument.format === "latex") currentDraft.templateId = /\\documentclass\s*(?:\[[^\]]*\])?\s*\{acmart\}/i.test(content) ? "acm" : "ieee";
+  updateRegisteredDefinition(currentDraft);
   updateDocument(content);
   await persistDraft();
   syncAlert.classList.add("hidden");
@@ -655,6 +740,8 @@ async function connectAndLoad() {
     updateDocumentInteractivity();
     await persistDraft();
     await initializeDriveFile();
+    await refreshDriveDocuments();
+    await syncPendingLocalDocuments();
     updateActiveDocumentUI();
     updateDriveCard();
     connectButton.classList.add("connected-button");
@@ -738,6 +825,7 @@ async function initializeDriveFile() {
     stored.title = currentDraft.title;
     stored.baselineFileName = currentDraft.fileName;
   }
+  updateRegisteredDefinition(currentDraft);
 
   const remoteContent = await driveClient.readContent(file.id);
   const hasSavedLocalEdits = Boolean(stored && stored.content !== stored.baselineContent);
@@ -770,8 +858,104 @@ async function initializeDriveFile() {
   updateDriveCard();
 }
 
+async function refreshDriveDocuments() {
+  const files = await driveClient.listDocuments();
+  let activeMetadataChanged = false;
+  for (const file of files) {
+    const propertyValue = file.appProperties?.[APP_PROPERTY_KEY];
+    const format: DocumentFormat | null = propertyValue === LATEX_PROPERTY_VALUE
+      ? "latex"
+      : propertyValue === MARKDOWN_PROPERTY_VALUE ? "markdown" : null;
+    if (!format) continue;
+
+    const defaultKey = format === "latex" ? "research-paper" : "markdown-sync-test";
+    const baseDefinition = DOCUMENTS[defaultKey];
+    const key = file.appProperties?.[DOCUMENT_KEY_PROPERTY]
+      ?? (format === "markdown" || file.name === DOCUMENTS["research-paper"].fileName ? defaultKey : `drive-${file.id}`);
+    let definition = documentRegistry.get(key);
+    if (!definition) {
+      const title = titleFromFileName(file.name, baseDefinition);
+      definition = { ...createDocumentDefinition(title, format, key), fileName: file.name };
+      documentRegistry.set(key, definition);
+    }
+
+    let draft = key === currentDraft.key ? currentDraft : draftsByKey.get(key) ?? await readDraft(key) ?? null;
+    const folderId = file.appProperties?.[APP_FOLDER_ID_PROPERTY] ?? null;
+    if (!draft) {
+      draft = createDraft(definition);
+      draft.fileId = file.id;
+      draft.version = file.version ?? null;
+      draft.fileName = file.name;
+      draft.title = titleFromFileName(file.name, definition);
+      draft.baselineFileName = file.name;
+      draft.folderId = folderId;
+      draft.propertyValue = propertyValue;
+      await persistDraft(draft);
+    } else {
+      draft.format = format;
+      draft.propertyValue = propertyValue;
+      const definitionForChanges = documentRegistry.get(key) ?? definition;
+      const localNameChanged = (draft.fileName ?? definitionForChanges.fileName)
+        !== (draft.baselineFileName ?? definitionForChanges.fileName);
+      if (!draft.fileId && !hasPendingDriveChanges(draft, definitionForChanges)) {
+        draft.fileId = file.id;
+        draft.version = file.version ?? null;
+        draft.fileName = file.name;
+        draft.title = titleFromFileName(file.name, definitionForChanges);
+        draft.baselineFileName = file.name;
+        draft.folderId = folderId;
+        await persistDraft(draft);
+      } else if (draft.fileId === file.id && !localNameChanged && file.name !== draft.fileName) {
+        const previousName = draft.fileName;
+        draft.fileName = file.name;
+        draft.title = titleFromFileName(file.name, definitionForChanges);
+        draft.baselineFileName = file.name;
+        await persistDraft(draft);
+        if (key === currentDraft.key && previousName !== draft.fileName) activeMetadataChanged = true;
+      }
+    }
+
+    updateRegisteredDefinition(draft);
+    if (!documentRegistry.has(key)) documentRegistry.set(key, definition);
+  }
+  if (activeMetadataChanged) updateActiveDocumentUI();
+  else renderDocumentList();
+}
+
+async function syncPendingLocalDocuments() {
+  const drafts = await draftStore.readAll();
+  for (const draft of drafts) {
+    if (draft.fileId) continue;
+    const definition = documentRegistry.get(draft.key) ?? documentDefinitionFromDraft(draft);
+    if (!documentRegistry.has(draft.key)) documentRegistry.set(draft.key, definition);
+    const isNewDocument = !isBuiltinDocumentKey(draft.key);
+    if (!isNewDocument && !hasPendingDriveChanges(draft, definition)) continue;
+
+    const existingFile = await driveClient.findDocument(definition);
+    if (existingFile) continue;
+
+    const folder = draft.folderId
+      ? await driveClient.getFolder(draft.folderId)
+      : workspaceFolder ?? await driveClient.ensureWorkspaceFolder();
+    const file = await driveClient.createDocument(definition, draft.fileName ?? definition.fileName, draft.content, folder);
+    draft.fileId = file.id;
+    draft.version = file.version ?? null;
+    draft.fileName = file.name ?? draft.fileName ?? definition.fileName;
+    draft.title = titleFromFileName(draft.fileName, definition);
+    draft.baselineFileName = draft.fileName;
+    draft.baselineContent = draft.content;
+    draft.folderId = folder.id;
+    draft.folderName = folder.name;
+    await persistDraft(draft);
+    updateRegisteredDefinition(draft);
+  }
+  renderDocumentList();
+}
+
 async function switchDocument(key: DocumentDefinition["key"]) {
   if (activeDocument.key === key) return;
+  const nextDocument = documentRegistry.get(key);
+  if (!nextDocument) return;
   if (isBusy || isLatexCompiling || isRenamingTitle || isSwitchingDocument || isFolderPickerOpen) {
     showToast(isLatexCompiling
       ? "Wait for the LaTeX compile to finish, then switch documents."
@@ -802,10 +986,10 @@ async function switchDocument(key: DocumentDefinition["key"]) {
       }
     }
 
-    const nextDocument = DOCUMENTS[key];
-    const nextDraft = await readDraft(key) ?? createDraft(nextDocument);
+    const nextDraft = await readDraft(key) ?? draftsByKey.get(key) ?? createDraft(nextDocument);
     activeDocument = nextDocument;
     currentDraft = nextDraft;
+    draftsByKey.set(key, nextDraft);
     activeLatexFile = "source";
     pendingConflict = null;
     syncAlert.classList.add("hidden");
@@ -820,6 +1004,11 @@ async function switchDocument(key: DocumentDefinition["key"]) {
     preview.classList.add("hidden");
     preview.textContent = "";
     pdfPreview.classList.add("hidden");
+    if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
+    currentPdfUrl = null;
+    compiledLatexSource = null;
+    pdfPreview.removeAttribute("src");
+    downloadPdfButton.classList.add("hidden");
     document.querySelector<HTMLButtonElement>("#open-drive-button")!.classList.add("hidden");
     document.querySelector<HTMLElement>("#compile-status")!.classList.toggle("hidden", activeDocument.format !== "latex");
     document.querySelector<HTMLElement>("#compile-status")!.textContent = activeDocument.format === "latex" ? "Ready to compile" : "";
@@ -1031,12 +1220,29 @@ function queueSync(key: DocumentKey = activeDocument.key) {
 
 function startRemoteChecks() {
   window.clearInterval(remoteCheckTimer);
+  window.clearInterval(remoteDocumentsCheckTimer);
   remoteCheckTimer = window.setInterval(() => {
     if (!document.hidden && navigator.onLine && accessToken && !isBusy && !isFolderPickerOpen) {
       if (currentDraft.fileId) void syncDocument();
       else void connectAndLoad();
     }
   }, 15000);
+  remoteDocumentsCheckTimer = window.setInterval(() => {
+    if (!document.hidden) void refreshDriveDocumentsWhenIdle();
+  }, 60000);
+}
+
+async function refreshDriveDocumentsWhenIdle() {
+  if (!accessToken || !navigator.onLine || isBusy || isFolderPickerOpen || pendingConflict) return;
+  setBusy(true);
+  try {
+    await refreshDriveDocuments();
+    await syncPendingLocalDocuments();
+  } catch (error) {
+    setSyncStatus(errorMessage(error), "error");
+  } finally {
+    setBusy(false);
+  }
 }
 
 async function updateDriveLink(file: DriveFile) {
@@ -1100,11 +1306,18 @@ function setOnlineState() {
   document.querySelector("#network-status-small")!.textContent = online ? "Ready to sync" : "Offline · edits stay on this device";
   updateSyncButton();
   updateDriveCard();
-  if (online && accessToken && !isBusy) {
-    if (currentDraft.fileId) void syncDocument();
-    else void connectAndLoad();
-  }
+  if (online && accessToken && !isBusy) void checkDriveOnResume();
   else if (!online) setSyncStatus("Offline · local changes are safe", "local");
+}
+
+async function checkDriveOnResume() {
+  if (!accessToken || !navigator.onLine || isBusy) return;
+  if (currentDraft.fileId) await syncDocument();
+  else {
+    await connectAndLoad();
+    return;
+  }
+  await refreshDriveDocumentsWhenIdle();
 }
 
 editor.addEventListener("input", () => {
@@ -1139,8 +1352,26 @@ documentTitle.addEventListener("keydown", (event) => {
     startDocumentRename();
   }
 });
-document.querySelector("#markdown-nav")!.addEventListener("click", () => void switchDocument("markdown-sync-test"));
-document.querySelector("#latex-nav")!.addEventListener("click", () => void switchDocument("research-paper"));
+fileList.addEventListener("click", (event) => {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const button = target.closest<HTMLButtonElement>("button[data-document-key]");
+  if (button?.dataset.documentKey) void switchDocument(button.dataset.documentKey);
+});
+newDocumentButton.addEventListener("click", () => {
+  if (newDocumentButton.disabled) return;
+  newDocumentDialog.showModal();
+  newDocumentName.focus();
+  newDocumentName.select();
+});
+document.querySelector<HTMLButtonElement>("#cancel-new-document")!.addEventListener("click", () => newDocumentDialog.close());
+newDocumentForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void createNewDocument(newDocumentName.value, newDocumentFormat.value as DocumentFormat).catch((error: unknown) => {
+    setSyncStatus(errorMessage(error), "error");
+    showToast(errorMessage(error));
+  });
+});
 connectButton.addEventListener("click", () => void connectAndLoad());
 chooseFolderButton.addEventListener("click", () => void chooseDriveFolder());
 syncButton.addEventListener("click", () => void (accessToken && currentDraft.fileId ? syncDocument() : connectAndLoad()));
@@ -1203,16 +1434,10 @@ document.querySelector("#offline-help-button")!.addEventListener("click", () => 
 window.addEventListener("online", setOnlineState);
 window.addEventListener("offline", setOnlineState);
 window.addEventListener("focus", () => {
-  if (accessToken && navigator.onLine) {
-    if (currentDraft.fileId) void syncDocument();
-    else void connectAndLoad();
-  }
+  if (accessToken && navigator.onLine) void checkDriveOnResume();
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && accessToken && navigator.onLine) {
-    if (currentDraft.fileId) void syncDocument();
-    else void connectAndLoad();
-  }
+  if (!document.hidden && accessToken && navigator.onLine) void checkDriveOnResume();
 });
 
 async function boot() {
@@ -1222,13 +1447,16 @@ async function boot() {
     connectButton.title = "Add VITE_GOOGLE_CLIENT_ID to .env.local to connect Drive";
   }
   try {
-    const [savedMarkdown, savedLatex] = await Promise.all([
-      readDraft("markdown-sync-test"),
-      readDraft("research-paper"),
-    ]);
-    if (savedMarkdown) currentDraft = savedMarkdown;
-    sidebarTitles["markdown-sync-test"] = sidebarTitleFor("markdown-sync-test", savedMarkdown);
-    sidebarTitles["research-paper"] = sidebarTitleFor("research-paper", savedLatex);
+    const savedDrafts = await draftStore.readAll();
+    savedDrafts.sort((left, right) => (left.createdAt ?? left.updatedAt) - (right.createdAt ?? right.updatedAt));
+    for (const draft of savedDrafts) {
+      draftsByKey.set(draft.key, draft);
+      if (!documentRegistry.has(draft.key)) {
+        documentRegistry.set(draft.key, documentDefinitionFromDraft(draft));
+      }
+    }
+    currentDraft = draftsByKey.get(activeDocument.key) ?? createDraft(activeDocument);
+    draftsByKey.set(currentDraft.key, currentDraft);
     editor.value = currentDraft.content;
     updateCounts();
     setSyncStatus("Saved on this device", "local");

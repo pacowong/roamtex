@@ -25,6 +25,24 @@ class DraftStore {
     });
   }
 
+  async readAll(): Promise<StoredDraft[]> {
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      let transaction: IDBTransaction;
+      try {
+        transaction = database.transaction(DRAFTS_STORE, "readonly");
+      } catch (error) {
+        reject(error);
+        return;
+      }
+
+      const request = transaction.objectStore(DRAFTS_STORE).getAll();
+      request.onsuccess = () => resolve(request.result as StoredDraft[]);
+      request.onerror = () => reject(request.error ?? new Error("Could not read local documents."));
+      transaction.onabort = () => reject(transaction.error ?? new Error("Could not read local documents."));
+    });
+  }
+
   save(draft: StoredDraft): Promise<void> {
     const snapshot: StoredDraft = { ...draft, updatedAt: Date.now() };
     return this.open().then((database) => new Promise((resolve, reject) => {

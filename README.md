@@ -1,6 +1,6 @@
 # Paper Anywhere
 
-An offline-first writing workspace for research papers. It includes a local LaTeX editor with IEEE and ACM conference templates, PDF compilation in the browser, BibTeX, and Google Drive sync. A separate Markdown document remains available for checking the Drive sync flow.
+An offline-first writing workspace for research papers. Create multiple independent LaTeX and Markdown documents, edit IEEE or ACM papers locally, compile PDFs in the browser, manage BibTeX references, and sync each document with Google Drive.
 
 ## Run locally
 
@@ -21,9 +21,9 @@ The browser app uses Google Identity Services, Google Picker, and the Drive API 
 
 ## LaTeX workspace
 
-Choose **Research paper** in the sidebar to edit a `.tex` draft locally. The template picker includes IEEE conference (`IEEEtran`) and ACM conference (`acmart`) starters. **Compile PDF** runs pdfLaTeX and BibTeX in the browser using the [Siglum WebAssembly engine](https://github.com/SiglumProject/siglum); the PDF can be previewed and downloaded. Connect Drive while the LaTeX document is active to create and sync its own `Research Paper.tex` file.
+Use **New document** to create a Markdown note or a LaTeX paper. Documents are stored separately in this browser and appear in the sidebar; connecting Drive discovers and syncs the same documents across devices. Each LaTeX paper has its own source, template choice, and bibliography. The template picker includes IEEE conference (`IEEEtran`) and ACM conference (`acmart`) starters. **Compile PDF** runs pdfLaTeX and BibTeX in the browser using the [Siglum WebAssembly engine](https://github.com/SiglumProject/siglum); the PDF can be previewed and downloaded.
 
-The editor has tabs for `Research Paper.tex` and `references.bib`. The bibliography stays embedded in the synced `.tex` file, and the compiler makes it available to BibTeX. Copy a citation from Google Scholar and paste it into the bibliography tab. Double-click the document title to rename the paper; the Drive file name follows the new title. This first version supports the standard BibTeX workflow; multi-file projects and Biber are later steps.
+The LaTeX editor has tabs for the paper's `.tex` source and `references.bib`. Each paper stores its bibliography inside its own `.tex` file, so references do not get shared between papers. The compiler makes that bibliography available to BibTeX. Copy a citation from Google Scholar and paste it into the bibliography tab. Double-click the document title to rename the paper; the sidebar and Drive file name follow the new title. Multi-file projects with separate uploaded assets and Biber are later steps.
 
 The first compile on each device needs an internet connection to download the engine and any required TeX packages. The engine and packages are cached in that browser for later offline compiles. A package used for the first time must be downloaded while online, and each device builds its own cache.
 
@@ -31,7 +31,7 @@ The first compile on each device needs an internet connection to download the en
 
 - `src/main.ts` owns the browser UI and coordinates document, sync, and conflict state.
 - `src/document-model.ts` defines document templates and pure title and BibTeX helpers.
-- `src/draft-store.ts` owns IndexedDB reads and writes; each write stores a snapshot of the draft.
+- `src/draft-store.ts` owns IndexedDB reads and writes; each document has its own stored draft.
 - `src/google-drive.ts` contains the authenticated Drive API client and file operations.
 - `src/latex-workspace.ts` prepares project files and owns the WebAssembly compiler lifecycle.
 
@@ -72,6 +72,6 @@ GitHub Pages is available for public repositories on GitHub Free; private-reposi
 
 ## Next steps
 
-- Support multi-file LaTeX projects with figures and separate bibliography files.
+- Support multi-file LaTeX projects with figures and other uploaded assets.
 - Add Biber and BibLaTeX support.
 - Improve offline package preparation and show which required packages are available locally.
