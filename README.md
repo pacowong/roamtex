@@ -49,6 +49,10 @@ Keep Drive HTTP requests and local persistence inside their clients. The UI owns
 
 Each device must connect and load the workspace once while online before it can edit that workspace offline. The app shell and local drafts are cached by the PWA; Google authorization and Drive sync require a network connection. For LaTeX, compile the document and use its packages online once on each device before relying on offline compilation.
 
+### Developer sync diagnostics
+
+Add `?debug=1` to the app URL and reload, then open the browser developer console. `[RoamTeX]` messages report document keys, shortened Drive file IDs, version checks, and conflict decisions. They do not include document text, titles, or OAuth tokens. If two sidebar entries are aliases, `boot.local-documents` and `document.switch` show whether they use the same Drive file ID.
+
 ## Test from another computer on your LAN
 
 The dev server binds to all network interfaces. Open the `Network` URL printed by Vite on the other computer (currently `http://192.168.18.16:5173`). Both computers must be on a network that allows device-to-device connections. `localhost` on the second computer points back to that computer, not this server.

@@ -25,6 +25,7 @@ import {
   type StoredDraft,
 } from "./document-model";
 import { draftStore } from "./draft-store";
+import { debugLog, shortId } from "./dev-logger";
 import { GoogleDriveClient } from "./google-drive";
 import { renderLineDiff } from "./conflict-review";
 import { LatexWorkspace } from "./latex-workspace";
@@ -612,6 +613,7 @@ async function createNewDocument(titleInput: string, format: DocumentFormat) {
   if (pendingConflict || isBusy || isSwitchingDocument || isRenamingTitle) return;
 
   const definition = createDocumentDefinition(title, format, crypto.randomUUID());
+  debugLog("document.created.local", { documentKey: shortId(definition.key), format });
   const draft = createDraft(definition);
   await persistDraft(draft);
   documentRegistry.set(definition.key, definition);
@@ -661,6 +663,13 @@ async function adoptRemote(file: DriveFile, content: string) {
 
 function showConflict(remoteContent: string, remoteVersion: string, message = "This file was edited on another device while you had local changes.") {
   pendingConflict = { content: remoteContent, version: remoteVersion };
+  debugLog("sync.conflict.detected", {
+    documentKey: shortId(currentDraft.key),
+    driveFileId: shortId(currentDraft.fileId),
+    localVersion: currentDraft.version,
+    remoteVersion,
+    localHasEdits: isLocallyDirty(),
+  });
   document.querySelector("#alert-copy")!.textContent = `${message} Your local edits are saved on this device.`;
   syncAlert.classList.remove("hidden");
   setSyncStatus("Drive changed elsewhere · choose a version", "error");
@@ -684,6 +693,11 @@ async function applyMergedConflict() {
   if (!pendingConflict || !currentDraft.fileId || isBusy) return;
   const conflict = pendingConflict;
   const mergedContent = conflictMergeSource.value;
+  debugLog("sync.conflict.review.apply", {
+    documentKey: shortId(currentDraft.key),
+    driveFileId: shortId(currentDraft.fileId),
+    online: Boolean(accessToken && navigator.onLine),
+  });
   isResolvingConflict = true;
   updateDocumentInteractivity();
   setBusy(true);
@@ -697,6 +711,12 @@ async function applyMergedConflict() {
         ? conflict.content
         : await driveClient.readContent(latest.id);
       if (latestContent !== conflict.content) {
+        debugLog("sync.conflict.review.stale", {
+          documentKey: shortId(currentDraft.key),
+          driveFileId: shortId(latest.id),
+          previousRemoteVersion: conflict.version,
+          latestRemoteVersion: latest.version,
+        });
         showConflict(latestContent, latest.version ?? "", "Google Drive changed again while you were reviewing the conflict.");
         renderConflictReview(mergedContent);
         showToast("Drive changed again. Review the refreshed comparison before saving.");
@@ -720,11 +740,13 @@ async function applyMergedConflict() {
     isResolvingConflict = false;
     updateDocumentInteractivity();
     if (!accessToken || !navigator.onLine) {
+      debugLog("sync.conflict.review.saved-offline", { documentKey: shortId(currentDraft.key) });
       setSyncStatus("Merged version saved on this device · sync when online", "local");
       showToast("Merged version saved on this device. It will sync when you reconnect.");
       return;
     }
     const synced = await syncDocument();
+    debugLog("sync.conflict.review.saved", { documentKey: shortId(currentDraft.key), synced });
     if (synced) showToast("Merged version synced with Google Drive.");
     else if (!pendingConflict) showToast("Merged version saved on this device.");
   } catch (error) {
@@ -907,6 +929,12 @@ async function connectAndLoad() {
 async function initializeDriveFile() {
   const stored = await readDraft();
   let file = stored?.fileId ? await driveClient.getFile(stored.fileId) : await driveClient.findDocument(activeDocument);
+  debugLog("drive.document.resolve", {
+    documentKey: shortId(activeDocument.key),
+    storedFileId: shortId(stored?.fileId),
+    resolvedFileId: shortId(file?.id),
+    matchedStoredId: Boolean(file && stored?.fileId === file.id),
+  });
   let folder: DriveFile;
   if (file) {
     const savedFolderId = file.appProperties?.[APP_FOLDER_ID_PROPERTY];
@@ -931,6 +959,11 @@ async function initializeDriveFile() {
   if (!file) {
     const contentBeingCreated = currentDraft.content;
     const created = await driveClient.createDocument(activeDocument, currentDocumentFileName(), contentBeingCreated, folder);
+    debugLog("drive.document.created", {
+      documentKey: shortId(activeDocument.key),
+      driveFileId: shortId(created.id),
+      format: activeDocument.format,
+    });
     currentDraft.fileId = created.id;
     currentDraft.version = created.version ?? null;
     currentDraft.fileName = created.name ?? currentDocumentFileName();
@@ -1011,10 +1044,20 @@ async function refreshDriveDocuments() {
 
     const defaultKey = format === "latex" ? "research-paper" : "markdown-sync-test";
     const baseDefinition = DOCUMENTS[defaultKey];
-    const knownDraft = [currentDraft, ...draftsByKey.values()].find((draft) => draft.fileId === file.id);
+    const draftsForFile = [...new Map([currentDraft, ...draftsByKey.values()].map((draft) => [draft.key, draft])).values()]
+      .filter((draft) => draft.fileId === file.id);
+    const knownDraft = draftsForFile[0];
     const key = file.appProperties?.[DOCUMENT_KEY_PROPERTY]
       ?? knownDraft?.key
       ?? (format === "markdown" || file.name === DOCUMENTS["research-paper"].fileName ? defaultKey : `drive-${file.id}`);
+    debugLog("drive.document.discovered", {
+      driveFileId: shortId(file.id),
+      format,
+      hasDocumentKey: Boolean(file.appProperties?.[DOCUMENT_KEY_PROPERTY]),
+      documentKey: shortId(file.appProperties?.[DOCUMENT_KEY_PROPERTY]),
+      resolvedKey: shortId(key),
+      localKeysForFile: draftsForFile.map((draft) => shortId(draft.key) ?? ""),
+    });
     let definition = documentRegistry.get(key);
     if (!definition) {
       const title = titleFromFileName(file.name, baseDefinition);
@@ -1081,6 +1124,11 @@ async function syncPendingLocalDocuments() {
       ? await driveClient.getFolder(draft.folderId)
       : workspaceFolder ?? await driveClient.ensureWorkspaceFolder();
     const file = await driveClient.createDocument(definition, draft.fileName ?? definition.fileName, draft.content, folder);
+    debugLog("drive.pending-document.created", {
+      documentKey: shortId(draft.key),
+      driveFileId: shortId(file.id),
+      format: definition.format,
+    });
     draft.fileId = file.id;
     draft.version = file.version ?? null;
     draft.fileName = file.name ?? draft.fileName ?? definition.fileName;
@@ -1130,6 +1178,13 @@ async function switchDocument(key: DocumentDefinition["key"]) {
     }
 
     const nextDraft = await readDraft(key) ?? draftsByKey.get(key) ?? createDraft(nextDocument);
+    debugLog("document.switch", {
+      fromKey: shortId(previousDraft.key),
+      fromDriveFileId: shortId(previousDraft.fileId),
+      toKey: shortId(key),
+      toDriveFileId: shortId(nextDraft.fileId),
+      sameDriveFile: Boolean(previousDraft.fileId && previousDraft.fileId === nextDraft.fileId),
+    });
     activeDocument = nextDocument;
     currentDraft = nextDraft;
     draftsByKey.set(key, nextDraft);
@@ -1267,6 +1322,12 @@ async function syncDocument(allowDuringSwitch = false): Promise<boolean> {
   let didSync = false;
   setBusy(true);
   setSyncStatus("Checking Google Drive…", "syncing");
+  debugLog("sync.start", {
+    documentKey: shortId(currentDraft.key),
+    driveFileId: shortId(currentDraft.fileId),
+    localVersion: currentDraft.version,
+    localHasEdits: isLocallyDirty(),
+  });
   try {
     let latest = await driveClient.getFile(currentDraft.fileId);
     const baselineFileName = currentDraft.baselineFileName ?? activeDocument.fileName;
@@ -1274,10 +1335,23 @@ async function syncDocument(allowDuringSwitch = false): Promise<boolean> {
     const localNameChanged = localFileName !== baselineFileName;
     let documentNameChanged = false;
     let documentContentChanged = false;
+    debugLog("sync.version-check", {
+      documentKey: shortId(currentDraft.key),
+      driveFileId: shortId(currentDraft.fileId),
+      localVersion: currentDraft.version,
+      remoteVersion: latest.version,
+      localHasEdits: isLocallyDirty(),
+    });
 
     if (currentDraft.version && latest.version && currentDraft.version !== latest.version) {
       const remoteContent = await driveClient.readContent(currentDraft.fileId);
       const remoteContentChanged = remoteContent !== currentDraft.baselineContent;
+      debugLog("sync.remote-compare", {
+        documentKey: shortId(currentDraft.key),
+        driveFileId: shortId(currentDraft.fileId),
+        remoteContentChanged,
+        localHasEdits: isLocallyDirty(),
+      });
       if (isLocallyDirty() && remoteContentChanged) {
         showConflict(remoteContent, latest.version, "Drive changed on another device while this browser also has edits.");
         return false;
@@ -1335,7 +1409,18 @@ async function syncDocument(allowDuringSwitch = false): Promise<boolean> {
     }
     if (documentNameChanged || documentContentChanged) updateActiveDocumentUI();
     didSync = true;
+    debugLog("sync.complete", {
+      documentKey: shortId(currentDraft.key),
+      driveFileId: shortId(currentDraft.fileId),
+      version: currentDraft.version,
+      changed: documentContentChanged,
+    });
   } catch (error) {
+    debugLog("sync.failed", {
+      documentKey: shortId(currentDraft.key),
+      driveFileId: shortId(currentDraft.fileId),
+      errorType: error instanceof Error ? error.name : "unknown",
+    });
     setSyncStatus(errorMessage(error), "error");
   } finally {
     setBusy(false);
@@ -1596,6 +1681,20 @@ async function boot() {
   try {
     const savedDrafts = await draftStore.readAll();
     savedDrafts.sort((left, right) => (left.createdAt ?? left.updatedAt) - (right.createdAt ?? right.updatedAt));
+    const localDraftGroups = new Map<string, StoredDraft[]>();
+    for (const draft of savedDrafts) {
+      if (!draft.fileId) continue;
+      const group = localDraftGroups.get(draft.fileId) ?? [];
+      group.push(draft);
+      localDraftGroups.set(draft.fileId, group);
+    }
+    debugLog("boot.local-documents", {
+      count: savedDrafts.length,
+      documents: savedDrafts.map((draft) => `${shortId(draft.key)}:${draft.format ?? "?"}:${shortId(draft.fileId) ?? "local"}`),
+      sharedFileIds: [...localDraftGroups]
+        .filter(([, drafts]) => drafts.length > 1)
+        .map(([fileId, drafts]) => `${shortId(fileId)}=[${drafts.map((draft) => shortId(draft.key) ?? "").join(",")}]`),
+    });
     for (const draft of savedDrafts) {
       draftsByKey.set(draft.key, draft);
       if (!documentRegistry.has(draft.key)) {
