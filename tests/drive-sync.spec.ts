@@ -313,6 +313,23 @@ test("creates and syncs the LaTeX source as a separate Drive file", async ({ pag
   await expect(page.locator("#save-label")).toHaveText("Synced with Drive");
 });
 
+test("does not list a renamed legacy LaTeX Drive file twice", async ({ page }) => {
+  const drive: FakeDrive = {
+    content: "\\documentclass{article}\n\\begin{document}\nLegacy paper\\end{document}",
+    version: 3,
+    format: "latex",
+    fileName: "Research paper 1.tex",
+  };
+  await installGoogleMocks(page, drive);
+  await page.goto("/");
+  await page.getByRole("button", { name: /Research paper/ }).click();
+  await page.getByRole("button", { name: "Connect Drive" }).click();
+
+  await expect(page.getByRole("textbox", { name: "LaTeX source" })).toHaveValue(drive.content);
+  await expect(page.locator("#latex-nav-title")).toHaveText("Research paper 1");
+  await expect(page.locator(".file-nav")).toHaveCount(2);
+});
+
 test("keeps multiple LaTeX papers and their bibliographies separate across reloads", async ({ page }) => {
   await page.goto("/");
 

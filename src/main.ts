@@ -904,7 +904,9 @@ async function refreshDriveDocuments() {
 
     const defaultKey = format === "latex" ? "research-paper" : "markdown-sync-test";
     const baseDefinition = DOCUMENTS[defaultKey];
+    const knownDraft = [currentDraft, ...draftsByKey.values()].find((draft) => draft.fileId === file.id);
     const key = file.appProperties?.[DOCUMENT_KEY_PROPERTY]
+      ?? knownDraft?.key
       ?? (format === "markdown" || file.name === DOCUMENTS["research-paper"].fileName ? defaultKey : `drive-${file.id}`);
     let definition = documentRegistry.get(key);
     if (!definition) {
