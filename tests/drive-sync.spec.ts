@@ -383,6 +383,7 @@ test("distinguishes same-title documents in the Files navigation", async ({ page
   await createDocument("latex");
   await createDocument("latex");
   await createDocument("markdown");
+  await expect(page.getByRole("button", { name: "Duplicate Title · Markdown" })).toBeVisible();
 
   const duplicateLabels = await page.locator(".file-nav")
     .filter({ hasText: "Duplicate Title" })

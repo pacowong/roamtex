@@ -29,6 +29,7 @@ import { debugLog, shortId } from "./dev-logger";
 import { GoogleDriveClient } from "./google-drive";
 import { renderLineDiff } from "./conflict-review";
 import { LatexWorkspace } from "./latex-workspace";
+import { parseLatexOutline, type LatexOutlineHeading } from "./latex-outline";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() ?? "";
 const PICKER_API_KEY = import.meta.env.VITE_GOOGLE_API_KEY?.trim() ?? "";
@@ -150,25 +151,31 @@ app.innerHTML = `
           </div>
         </dialog>
 
-        <section class="editor-card" id="editor-card" aria-label="Markdown editor">
-          <div class="editor-topline">
-            <div class="editor-tabs" role="tablist" aria-label="Document view">
-              <button class="editor-tab selected" id="write-tab" type="button" role="tab" aria-selected="true"><svg viewBox="0 0 18 18"><path d="m12.5 3.5 2 2m-9 9 2.5-.5 7-7a1.4 1.4 0 0 0-2-2l-7 7zM4 15h10"/></svg>Write</button>
-              <button class="editor-tab" id="preview-tab" type="button" role="tab" aria-selected="false"><svg viewBox="0 0 18 18"><path d="M2 9s2.5-4 7-4 7 4 7 4-2.5 4-7 4-7-4-7-4Z"/><circle cx="9" cy="9" r="1.8"/></svg>Preview</button>
+        <div class="editor-workspace" id="editor-workspace">
+          <nav class="latex-outline hidden" id="latex-outline" aria-label="LaTeX section outline">
+            <div class="latex-outline-heading"><h2>Outline</h2><span id="latex-outline-count"></span></div>
+            <ol class="latex-outline-list" id="latex-outline-list"></ol>
+          </nav>
+          <section class="editor-card" id="editor-card" aria-label="Markdown editor">
+            <div class="editor-topline">
+              <div class="editor-tabs" role="tablist" aria-label="Document view">
+                <button class="editor-tab selected" id="write-tab" type="button" role="tab" aria-selected="true"><svg viewBox="0 0 18 18"><path d="m12.5 3.5 2 2m-9 9 2.5-.5 7-7a1.4 1.4 0 0 0-2-2l-7 7zM4 15h10"/></svg>Write</button>
+                <button class="editor-tab" id="preview-tab" type="button" role="tab" aria-selected="false"><svg viewBox="0 0 18 18"><path d="M2 9s2.5-4 7-4 7 4 7 4-2.5 4-7 4-7-4-7-4Z"/><circle cx="9" cy="9" r="1.8"/></svg>Preview</button>
+              </div>
+              <div class="editor-tools"><span class="compile-status hidden" id="compile-status" role="status"></span><span class="keyboard-hint" id="editor-kind">MARKDOWN</span><button id="copy-markdown-button" class="icon-button" type="button" aria-label="Copy source" title="Copy source"><svg viewBox="0 0 20 20"><rect x="7" y="6" width="9" height="11" rx="1.5"/><path d="M12 4V3H4v10h1"/></svg></button></div>
             </div>
-            <div class="editor-tools"><span class="compile-status hidden" id="compile-status" role="status"></span><span class="keyboard-hint" id="editor-kind">MARKDOWN</span><button id="copy-markdown-button" class="icon-button" type="button" aria-label="Copy source" title="Copy source"><svg viewBox="0 0 20 20"><rect x="7" y="6" width="9" height="11" rx="1.5"/><path d="M12 4V3H4v10h1"/></svg></button></div>
-          </div>
-          <div class="latex-filebar hidden" id="latex-filebar" role="tablist" aria-label="LaTeX project files">
-            <button class="latex-file-tab selected" id="latex-source-file-tab" type="button" role="tab" aria-selected="true">Research Paper.tex</button>
-            <button class="latex-file-tab" id="latex-bib-file-tab" type="button" role="tab" aria-selected="false">references.bib</button>
-          </div>
-          <div class="editor-body">
-            <textarea id="editor" spellcheck="true" aria-label="Markdown source" autocapitalize="sentences"></textarea>
-            <article class="markdown-preview hidden" id="preview" aria-label="Markdown preview"></article>
-            <iframe class="pdf-preview hidden" id="pdf-preview" title="Compiled LaTeX PDF"></iframe>
-          </div>
-          <div class="editor-footer"><div class="editor-footer-left"><span class="sync-indicator"><i id="sync-dot" class="sync-dot local"></i><span id="sync-status">Saved on this device</span></span><span class="footer-separator">·</span><span id="network-status-small">Ready to write offline</span></div><div class="editor-footer-right"><span id="word-count">0 words</span><span class="footer-separator">·</span><span id="char-count">0 characters</span></div></div>
-        </section>
+            <div class="latex-filebar hidden" id="latex-filebar" role="tablist" aria-label="LaTeX project files">
+              <button class="latex-file-tab selected" id="latex-source-file-tab" type="button" role="tab" aria-selected="true">Research Paper.tex</button>
+              <button class="latex-file-tab" id="latex-bib-file-tab" type="button" role="tab" aria-selected="false">references.bib</button>
+            </div>
+            <div class="editor-body">
+              <textarea id="editor" spellcheck="true" aria-label="Markdown source" autocapitalize="sentences"></textarea>
+              <article class="markdown-preview hidden" id="preview" aria-label="Markdown preview"></article>
+              <iframe class="pdf-preview hidden" id="pdf-preview" title="Compiled LaTeX PDF"></iframe>
+            </div>
+            <div class="editor-footer"><div class="editor-footer-left"><span class="sync-indicator"><i id="sync-dot" class="sync-dot local"></i><span id="sync-status">Saved on this device</span></span><span class="footer-separator">·</span><span id="network-status-small">Ready to write offline</span></div><div class="editor-footer-right"><span id="word-count">0 words</span><span class="footer-separator">·</span><span id="char-count">0 characters</span></div></div>
+          </section>
+        </div>
 
         <div class="below-editor"><span class="tip-icon"><svg viewBox="0 0 20 20"><path d="M10 2.5a5.3 5.3 0 0 0-3.2 9.5c.7.5 1.2 1.4 1.2 2.3h4c0-.9.5-1.8 1.2-2.3A5.3 5.3 0 0 0 10 2.5Z"/><path d="M8.2 17h3.6M8.5 14.3h3"/></svg></span><p id="workspace-tip"><strong>Write anywhere.</strong> Documents save locally and sync with Google Drive when connected.</p><button class="learn-link" id="offline-help-button" type="button">How offline sync works <span>↗</span></button></div>
       </main>
@@ -208,6 +215,11 @@ const localConflictDiff = document.querySelector<HTMLElement>("#conflict-local-d
 const driveConflictDiff = document.querySelector<HTMLElement>("#conflict-drive-diff")!;
 const conflictMergeSource = document.querySelector<HTMLTextAreaElement>("#conflict-merge-source")!;
 const toast = document.querySelector<HTMLElement>("#toast")!;
+const editorWorkspace = document.querySelector<HTMLElement>("#editor-workspace")!;
+const latexOutline = document.querySelector<HTMLElement>("#latex-outline")!;
+const latexOutlineCount = document.querySelector<HTMLElement>("#latex-outline-count")!;
+const latexOutlineList = document.querySelector<HTMLOListElement>("#latex-outline-list")!;
+let latexOutlineHeadings: LatexOutlineHeading[] = [];
 
 let accessToken: string | null = null;
 let activeDocument = DOCUMENTS["markdown-sync-test"];
@@ -387,6 +399,7 @@ function updateActiveDocumentUI() {
     preview.textContent = compiledLatexSource === null ? "Compile this document to see the PDF preview." : "Source changed. Compile this document to refresh the PDF preview.";
     preview.classList.remove("hidden");
   }
+  renderLatexOutline();
   updateSyncButton();
   updateDriveCard();
 }
@@ -565,6 +578,58 @@ function updateCounts() {
   document.querySelector("#char-count")!.textContent = `${text.length} characters`;
 }
 
+function updateLatexOutlineSelection() {
+  const cursor = editor.selectionStart ?? 0;
+  let activeIndex = -1;
+  for (const [index, heading] of latexOutlineHeadings.entries()) {
+    if (heading.offset > cursor) break;
+    activeIndex = index;
+  }
+  for (const [index, item] of [...latexOutlineList.children].entries()) {
+    const button = item.querySelector("button");
+    if (!button) continue;
+    if (index === activeIndex) button.setAttribute("aria-current", "location");
+    else button.removeAttribute("aria-current");
+  }
+}
+
+function renderLatexOutline() {
+  const visible = activeDocument.format === "latex" && activeLatexFile === "source" && !isPreview;
+  latexOutline.classList.toggle("hidden", !visible);
+  editorWorkspace.classList.toggle("with-latex-outline", visible);
+  if (!visible) return;
+
+  latexOutlineHeadings = parseLatexOutline(editor.value);
+  latexOutlineList.replaceChildren();
+  latexOutlineCount.textContent = `${latexOutlineHeadings.length} ${latexOutlineHeadings.length === 1 ? "section" : "sections"}`;
+  if (latexOutlineHeadings.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "latex-outline-empty";
+    empty.textContent = "Add a \\section{} heading to build an outline.";
+    latexOutlineList.append(empty);
+    return;
+  }
+
+  for (const heading of latexOutlineHeadings) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.className = "latex-outline-item";
+    button.type = "button";
+    button.textContent = heading.title;
+    button.title = `Jump to ${heading.title}`;
+    button.setAttribute("aria-label", `Jump to ${heading.title}`);
+    button.style.setProperty("--outline-depth", String(Math.min(heading.depth, 6)));
+    button.addEventListener("click", () => {
+      editor.focus();
+      editor.setSelectionRange(heading.offset, heading.offset);
+      updateLatexOutlineSelection();
+    });
+    item.append(button);
+    latexOutlineList.append(item);
+  }
+  updateLatexOutlineSelection();
+}
+
 function activateTab(mode: "write" | "preview") {
   isPreview = mode === "preview";
   writeTab.classList.toggle("selected", !isPreview);
@@ -586,6 +651,7 @@ function activateTab(mode: "write" | "preview") {
     pdfPreview.classList.add("hidden");
     if (isPreview) void renderPreview();
   }
+  renderLatexOutline();
 }
 
 async function renderPreview() {
@@ -643,6 +709,7 @@ function updateDocument(content: string) {
     ? extractEmbeddedBibliography(content)
     : content;
   updateCounts();
+  if (activeDocument.format === "latex" && activeLatexFile === "source") renderLatexOutline();
 }
 
 async function adoptRemote(file: DriveFile, content: string) {
@@ -1569,6 +1636,9 @@ editor.addEventListener("input", () => {
   void saveDraftAndQueueSync(currentDraft);
   if (isPreview && activeDocument.format === "markdown") void renderPreview();
 });
+editor.addEventListener("click", updateLatexOutlineSelection);
+editor.addEventListener("keyup", updateLatexOutlineSelection);
+editor.addEventListener("select", updateLatexOutlineSelection);
 writeTab.addEventListener("click", () => activateTab("write"));
 previewTab.addEventListener("click", () => activateTab("preview"));
 latexSourceFileTab.addEventListener("click", () => selectLatexFile("source"));

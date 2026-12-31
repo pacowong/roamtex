@@ -1,6 +1,30 @@
-# Paper Anywhere
+# RoamTeX (Paper Anywhere)
 
-An offline-first writing workspace for research papers. Create multiple independent LaTeX and Markdown documents, edit IEEE or ACM papers locally, compile PDFs in the browser, manage BibTeX references, and sync each document with Google Drive.
+RoamTeX is an offline-first, browser-based LaTeX and Markdown editor for writing research papers anywhere. Create multiple papers, start from IEEE or ACM conference templates, edit BibTeX references, and compile PDFs in the browser with WebAssembly. Documents save locally and can sync across devices with Google Drive.
+
+**Creator:** [Paco Wong](https://github.com/pacowong) · **Live app:** [pacowong.github.io/roamtex](https://pacowong.github.io/roamtex/)
+
+## Screenshots
+
+Write and compile an IEEE or ACM LaTeX paper in the browser. A clickable outline follows the paper's section headings and jumps to the selected source location. The editor and cached LaTeX projects are available offline; connect Google Drive when you want to sync papers between devices.
+
+![RoamTeX LaTeX editor with an IEEE conference paper and clickable section outline](docs/screenshots/latex-workspace.png)
+
+Each paper has its own editable BibTeX bibliography, ready for citations copied from Google Scholar.
+
+![RoamTeX references.bib editor](docs/screenshots/bibtex-editor.png)
+
+## Features
+
+- Offline-first Progressive Web App with local draft storage.
+- Google Drive sync for keeping documents in step across devices.
+- Multiple independent LaTeX papers and Markdown notes.
+- IEEE conference (`IEEEtran`) and ACM conference (`acmart`) templates.
+- Clickable LaTeX section outline for jumping between headings while editing.
+- Per-paper BibTeX bibliography editor and PDF compilation in the browser using WebAssembly.
+- Conflict review for comparing changes made on different devices.
+
+RoamTeX is an open-source project for people looking for an offline LaTeX editor, a browser-based research paper editor, IEEE or ACM paper templates, BibTeX bibliography editing, or Google Drive document sync.
 
 ## Run locally
 
@@ -23,7 +47,7 @@ The browser app uses Google Identity Services, Google Picker, and the Drive API 
 
 Use **New document** to create a Markdown note or a LaTeX paper. Documents are stored separately in this browser and appear in the sidebar; connecting Drive discovers and syncs the same documents across devices. Each LaTeX paper has its own source, template choice, and bibliography. The template picker includes IEEE conference (`IEEEtran`) and ACM conference (`acmart`) starters. **Compile PDF** runs pdfLaTeX and BibTeX in the browser using the [Siglum WebAssembly engine](https://github.com/SiglumProject/siglum); the PDF can be previewed and downloaded.
 
-The LaTeX editor has tabs for the paper's `.tex` source and `references.bib`. Each paper stores its bibliography inside its own `.tex` file, so references do not get shared between papers. The compiler makes that bibliography available to BibTeX. Copy a citation from Google Scholar and paste it into the bibliography tab. Double-click the document title to rename the paper; the sidebar and Drive file name follow the new title. Multi-file projects with separate uploaded assets and Biber are later steps.
+The LaTeX editor has tabs for the paper's `.tex` source and `references.bib`, plus a clickable outline generated from section commands in the source. Each paper stores its bibliography inside its own `.tex` file, so references do not get shared between papers. The compiler makes that bibliography available to BibTeX. Copy a citation from Google Scholar and paste it into the bibliography tab. Double-click the document title to rename the paper; the sidebar and Drive file name follow the new title. Multi-file projects with separate uploaded assets and Biber are later steps.
 
 The first compile on each device needs an internet connection to download the engine and any required TeX packages. The engine and packages are cached in that browser for later offline compiles. A package used for the first time must be downloaded while online, and each device builds its own cache.
 
@@ -32,6 +56,7 @@ The first compile on each device needs an internet connection to download the en
 - `src/main.ts` owns the browser UI and coordinates document, sync, and conflict state.
 - `src/document-model.ts` defines document templates and pure title and BibTeX helpers.
 - `src/draft-store.ts` owns IndexedDB reads and writes; each document has its own stored draft.
+- `src/latex-outline.ts` extracts section headings from LaTeX source for the clickable editor outline.
 - `src/conflict-review.ts` renders line diffs for offline and Drive versions without interpreting document syntax.
 - `src/google-drive.ts` contains the authenticated Drive API client and file operations.
 - `src/latex-workspace.ts` prepares project files and owns the WebAssembly compiler lifecycle.
