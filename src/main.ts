@@ -45,7 +45,7 @@ const DOCUMENT_KEY_PROPERTY = "paperAnywhereDocumentKey";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
-  <div class="app-frame">
+  <div class="app-frame" id="app-frame">
     <header class="topbar">
       <a class="brand" href="#" aria-label="Paper Anywhere home">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M8 4h10l6 6v18H8z"/><path d="M18 4v7h6M12 16h8M12 20h8M12 24h5"/></svg></span>
@@ -54,6 +54,7 @@ app.innerHTML = `
       <div class="topbar-center"><span class="breadcrumb-muted">Workspace</span><span class="crumb-slash">/</span><span id="breadcrumb-document-title">Markdown sync test</span></div>
       <div class="topbar-right">
         <span class="network-indicator"><i class="network-dot"></i><span id="network-label">Online</span></span>
+        <button class="icon-button topbar-focus-button" id="focus-mode-button" type="button" title="Enter focus mode" aria-label="Enter focus mode" aria-pressed="false"><svg viewBox="0 0 20 20"><path d="M7 3H3v4m10-4h4v4M17 13v4h-4M7 17H3v-4"/></svg><span>Focus</span></button>
         <button class="avatar-button" id="account-button" type="button" title="Google Drive connection">G</button>
       </div>
     </header>
@@ -162,7 +163,7 @@ app.innerHTML = `
                 <button class="editor-tab selected" id="write-tab" type="button" role="tab" aria-selected="true"><svg viewBox="0 0 18 18"><path d="m12.5 3.5 2 2m-9 9 2.5-.5 7-7a1.4 1.4 0 0 0-2-2l-7 7zM4 15h10"/></svg>Write</button>
                 <button class="editor-tab" id="preview-tab" type="button" role="tab" aria-selected="false"><svg viewBox="0 0 18 18"><path d="M2 9s2.5-4 7-4 7 4 7 4-2.5 4-7 4-7-4-7-4Z"/><circle cx="9" cy="9" r="1.8"/></svg>Preview</button>
               </div>
-              <div class="editor-tools"><span class="compile-status hidden" id="compile-status" role="status"></span><span class="keyboard-hint" id="editor-kind">MARKDOWN</span><button id="copy-markdown-button" class="icon-button" type="button" aria-label="Copy source" title="Copy source"><svg viewBox="0 0 20 20"><rect x="7" y="6" width="9" height="11" rx="1.5"/><path d="M12 4V3H4v10h1"/></svg></button></div>
+              <div class="editor-tools"><span class="compile-status hidden" id="compile-status" role="status"></span><button class="editor-view-button hidden" id="outline-toggle-button" type="button" aria-pressed="true" title="Hide section outline"><svg viewBox="0 0 20 20"><path d="M8 5h9M8 10h9M8 15h9"/><circle cx="4" cy="5" r=".8"/><circle cx="4" cy="10" r=".8"/><circle cx="4" cy="15" r=".8"/></svg><span>Outline</span></button><button class="editor-view-button hidden" id="split-preview-button" type="button" aria-pressed="false" title="Show PDF beside the editor"><svg viewBox="0 0 20 20"><rect x="2.5" y="3" width="15" height="14" rx="1.5"/><path d="M10 3v14M5.5 6.5h2m-2 3h2m5-3h2m-2 3h2"/></svg><span>Side view</span></button><span class="keyboard-hint" id="editor-kind">MARKDOWN</span><button id="copy-markdown-button" class="icon-button" type="button" aria-label="Copy source" title="Copy source"><svg viewBox="0 0 20 20"><rect x="7" y="6" width="9" height="11" rx="1.5"/><path d="M12 4V3H4v10h1"/></svg></button></div>
             </div>
             <div class="latex-filebar hidden" id="latex-filebar" role="tablist" aria-label="LaTeX project files">
               <button class="latex-file-tab selected" id="latex-source-file-tab" type="button" role="tab" aria-selected="true">Research Paper.tex</button>
@@ -174,6 +175,10 @@ app.innerHTML = `
               <iframe class="pdf-preview hidden" id="pdf-preview" title="Compiled LaTeX PDF"></iframe>
             </div>
             <div class="editor-footer"><div class="editor-footer-left"><span class="sync-indicator"><i id="sync-dot" class="sync-dot local"></i><span id="sync-status">Saved on this device</span></span><span class="footer-separator">·</span><span id="network-status-small">Ready to write offline</span></div><div class="editor-footer-right"><span id="word-count">0 words</span><span class="footer-separator">·</span><span id="char-count">0 characters</span></div></div>
+          </section>
+          <section class="pdf-side-panel hidden" id="pdf-side-panel" aria-label="Compiled PDF side view">
+            <div class="pdf-side-heading"><div><strong>Compiled PDF</strong><span id="pdf-side-status" role="status">Up to date</span></div><button class="icon-button" id="close-pdf-side-view" type="button" aria-label="Close PDF side view" title="Close PDF side view">×</button></div>
+            <iframe class="pdf-side-frame" id="pdf-side-preview" title="Compiled PDF beside the editor"></iframe>
           </section>
         </div>
 
@@ -215,10 +220,18 @@ const localConflictDiff = document.querySelector<HTMLElement>("#conflict-local-d
 const driveConflictDiff = document.querySelector<HTMLElement>("#conflict-drive-diff")!;
 const conflictMergeSource = document.querySelector<HTMLTextAreaElement>("#conflict-merge-source")!;
 const toast = document.querySelector<HTMLElement>("#toast")!;
+const appFrame = document.querySelector<HTMLElement>("#app-frame")!;
+const focusModeButton = document.querySelector<HTMLButtonElement>("#focus-mode-button")!;
 const editorWorkspace = document.querySelector<HTMLElement>("#editor-workspace")!;
 const latexOutline = document.querySelector<HTMLElement>("#latex-outline")!;
 const latexOutlineCount = document.querySelector<HTMLElement>("#latex-outline-count")!;
 const latexOutlineList = document.querySelector<HTMLOListElement>("#latex-outline-list")!;
+const outlineToggleButton = document.querySelector<HTMLButtonElement>("#outline-toggle-button")!;
+const splitPreviewButton = document.querySelector<HTMLButtonElement>("#split-preview-button")!;
+const pdfSidePanel = document.querySelector<HTMLElement>("#pdf-side-panel")!;
+const pdfSideStatus = document.querySelector<HTMLElement>("#pdf-side-status")!;
+const pdfSidePreview = document.querySelector<HTMLIFrameElement>("#pdf-side-preview")!;
+const closePdfSideViewButton = document.querySelector<HTMLButtonElement>("#close-pdf-side-view")!;
 let latexOutlineHeadings: LatexOutlineHeading[] = [];
 
 let accessToken: string | null = null;
@@ -233,6 +246,9 @@ let remoteCheckTimer: number | undefined;
 let remoteDocumentsCheckTimer: number | undefined;
 let isBusy = false;
 let isPreview = false;
+let isFocusMode = false;
+let isOutlineVisible = true;
+let isPdfSplitView = false;
 let isRenamingTitle = false;
 let isSwitchingDocument = false;
 let isLoadingDriveDocument = false;
@@ -243,6 +259,7 @@ let pickerLibraryPromise: Promise<void> | null = null;
 let workspaceFolder: DriveFile | null = null;
 let currentPdfUrl: string | null = null;
 let compiledLatexSource: string | null = null;
+let lastCompileError: string | null = null;
 let latestCompileId = 0;
 let latestPreviewId = 0;
 let isLatexCompiling = false;
@@ -361,12 +378,6 @@ function selectLatexFile(file: "source" | "bibliography") {
 function updateActiveDocumentUI() {
   const isLatex = activeDocument.format === "latex";
   const isBibliography = isLatex && activeLatexFile === "bibliography";
-  if (isLatex && currentPdfUrl && compiledLatexSource !== currentDraft.content) {
-    URL.revokeObjectURL(currentPdfUrl);
-    currentPdfUrl = null;
-    compiledLatexSource = null;
-    pdfPreview.removeAttribute("src");
-  }
   renderDocumentList();
   document.querySelector("#breadcrumb-document-title")!.textContent = currentDocumentTitle();
   documentTitle.textContent = currentDocumentTitle();
@@ -400,6 +411,7 @@ function updateActiveDocumentUI() {
     preview.classList.remove("hidden");
   }
   renderLatexOutline();
+  updatePdfSplitView();
   updateSyncButton();
   updateDriveCard();
 }
@@ -545,6 +557,16 @@ function showToast(message: string) {
   toastTimer = window.setTimeout(() => toast.classList.add("hidden"), 3200);
 }
 
+function setFocusMode(enabled: boolean) {
+  isFocusMode = enabled;
+  appFrame.classList.toggle("focus-mode", isFocusMode);
+  focusModeButton.setAttribute("aria-pressed", String(isFocusMode));
+  focusModeButton.setAttribute("aria-label", isFocusMode ? "Exit focus mode" : "Enter focus mode");
+  focusModeButton.title = isFocusMode ? "Exit focus mode (Esc)" : "Enter focus mode";
+  focusModeButton.querySelector("span")!.textContent = isFocusMode ? "Exit focus" : "Focus";
+  focusModeButton.classList.toggle("is-active", isFocusMode);
+}
+
 function setBusy(busy: boolean) {
   isBusy = busy;
   connectButton.disabled = busy || isSwitchingDocument || isRenamingTitle || isFolderPickerOpen || Boolean(pendingConflict && accessToken) || !CLIENT_ID || !navigator.onLine;
@@ -594,7 +616,12 @@ function updateLatexOutlineSelection() {
 }
 
 function renderLatexOutline() {
-  const visible = activeDocument.format === "latex" && activeLatexFile === "source" && !isPreview;
+  const canShowOutline = activeDocument.format === "latex" && activeLatexFile === "source" && !isPreview;
+  outlineToggleButton.classList.toggle("hidden", !canShowOutline);
+  outlineToggleButton.setAttribute("aria-label", isOutlineVisible ? "Hide section outline" : "Show section outline");
+  outlineToggleButton.setAttribute("aria-pressed", String(isOutlineVisible));
+  outlineToggleButton.title = isOutlineVisible ? "Hide section outline" : "Show section outline";
+  const visible = canShowOutline && isOutlineVisible;
   latexOutline.classList.toggle("hidden", !visible);
   editorWorkspace.classList.toggle("with-latex-outline", visible);
   if (!visible) return;
@@ -630,7 +657,48 @@ function renderLatexOutline() {
   updateLatexOutlineSelection();
 }
 
+function updatePdfSplitView() {
+  const available = activeDocument.format === "latex" && Boolean(currentPdfUrl);
+  if (!available) isPdfSplitView = false;
+
+  splitPreviewButton.classList.toggle("hidden", !available);
+  splitPreviewButton.setAttribute("aria-pressed", String(isPdfSplitView));
+  splitPreviewButton.setAttribute("aria-label", isPdfSplitView ? "Close PDF side view" : "Show PDF beside the editor");
+  splitPreviewButton.title = isPdfSplitView ? "Close PDF side view" : "Show PDF beside the editor";
+  splitPreviewButton.querySelector("span")!.textContent = isPdfSplitView ? "Close PDF" : "Side view";
+
+  const visible = available && isPdfSplitView;
+  pdfSidePanel.classList.toggle("hidden", !visible);
+  editorWorkspace.classList.toggle("with-pdf-split", visible);
+  if (!visible || !currentPdfUrl) {
+    pdfSidePreview.removeAttribute("src");
+    pdfSidePanel.classList.remove("is-stale", "compile-failed");
+    return;
+  }
+
+  if (pdfSidePreview.getAttribute("src") !== currentPdfUrl) pdfSidePreview.src = currentPdfUrl;
+  const stale = compiledLatexSource !== currentDraft.content;
+  pdfSidePanel.classList.toggle("is-stale", stale);
+  pdfSidePanel.classList.toggle("compile-failed", Boolean(lastCompileError));
+  pdfSideStatus.textContent = lastCompileError
+    ? "Compile failed · showing previous PDF"
+    : stale
+      ? "Source changed · PDF is out of date"
+      : "Up to date";
+}
+
+function togglePdfSplitView() {
+  if (!currentPdfUrl || activeDocument.format !== "latex") return;
+  isPdfSplitView = !isPdfSplitView;
+  if (isPdfSplitView && isPreview) {
+    activateTab("write");
+    return;
+  }
+  updatePdfSplitView();
+}
+
 function activateTab(mode: "write" | "preview") {
+  if (mode === "preview") isPdfSplitView = false;
   isPreview = mode === "preview";
   writeTab.classList.toggle("selected", !isPreview);
   previewTab.classList.toggle("selected", isPreview);
@@ -639,7 +707,7 @@ function activateTab(mode: "write" | "preview") {
   editor.classList.toggle("hidden", isPreview);
   latexFilebar.classList.toggle("hidden", activeDocument.format !== "latex" || isPreview);
   if (activeDocument.format === "latex") {
-    const hasPdf = Boolean(currentPdfUrl && compiledLatexSource === currentDraft.content);
+    const hasPdf = Boolean(currentPdfUrl);
     preview.classList.toggle("hidden", !isPreview || hasPdf);
     pdfPreview.classList.toggle("hidden", !isPreview || !hasPdf);
     if (isPreview && !hasPdf) {
@@ -652,6 +720,7 @@ function activateTab(mode: "write" | "preview") {
     if (isPreview) void renderPreview();
   }
   renderLatexOutline();
+  updatePdfSplitView();
 }
 
 async function renderPreview() {
@@ -709,7 +778,15 @@ function updateDocument(content: string) {
     ? extractEmbeddedBibliography(content)
     : content;
   updateCounts();
-  if (activeDocument.format === "latex" && activeLatexFile === "source") renderLatexOutline();
+  if (activeDocument.format === "latex") {
+    if (activeLatexFile === "source") renderLatexOutline();
+    if (compiledLatexSource !== null && compiledLatexSource !== currentDraft.content) {
+      document.querySelector<HTMLElement>("#compile-status")!.textContent = lastCompileError
+        ? "Compile failed · showing previous PDF"
+        : "Source changed · last PDF is out of date";
+    }
+    updatePdfSplitView();
+  }
 }
 
 async function adoptRemote(file: DriveFile, content: string) {
@@ -1272,6 +1349,7 @@ async function switchDocument(key: DocumentDefinition["key"]) {
     if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
     currentPdfUrl = null;
     compiledLatexSource = null;
+    lastCompileError = null;
     pdfPreview.removeAttribute("src");
     downloadPdfButton.classList.add("hidden");
     document.querySelector<HTMLButtonElement>("#open-drive-button")!.classList.add("hidden");
@@ -1318,7 +1396,9 @@ async function compileLatex() {
   const compileId = ++latestCompileId;
   const documentKey = activeDocument.key;
   const source = currentDraft.content;
+  lastCompileError = null;
   isLatexCompiling = true;
+  updatePdfSplitView();
   updateDocumentInteractivity();
   const compileStatus = document.querySelector<HTMLElement>("#compile-status")!;
   compileButton.disabled = true;
@@ -1338,41 +1418,51 @@ async function compileLatex() {
     if (compileId !== latestCompileId || activeDocument.key !== documentKey) return;
     if (currentDraft.content !== source) {
       compileStatus.textContent = "Source changed during compile; compile again.";
+      updatePdfSplitView();
       return;
     }
     if (!result.success) {
-      if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
-      currentPdfUrl = null;
-      compiledLatexSource = null;
-      pdfPreview.removeAttribute("src");
-      downloadPdfButton.classList.add("hidden");
       const details = messages.filter((message) => /CTAN|TEXLIVE|bundle fetch|package/i.test(message)).slice(-24).join("\n");
-      preview.textContent = `${result.error}\n\n${result.log ?? ""}${details ? `\n\nPackage loading details:\n${details}` : ""}`;
-      preview.classList.remove("hidden");
-      pdfPreview.classList.add("hidden");
-      activateTab("preview");
-      compileStatus.textContent = "Compilation failed · see the log";
+      lastCompileError = result.error || "Compilation failed";
+      if (currentPdfUrl) {
+        compileStatus.textContent = "Compile failed · showing previous PDF";
+        updatePdfSplitView();
+        showToast(`Compilation failed: ${result.error}`);
+        if (!isPdfSplitView) activateTab("preview");
+      } else {
+        preview.textContent = `${result.error}\n\n${result.log ?? ""}${details ? `\n\nPackage loading details:\n${details}` : ""}`;
+        preview.classList.remove("hidden");
+        pdfPreview.classList.add("hidden");
+        compileStatus.textContent = "Compilation failed · see the log";
+        activateTab("preview");
+      }
       return;
     }
     if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
     currentPdfUrl = URL.createObjectURL(new Blob([result.pdf], { type: "application/pdf" }));
     compiledLatexSource = source;
+    lastCompileError = null;
     pdfPreview.src = currentPdfUrl;
     downloadPdfButton.classList.remove("hidden");
     compileStatus.textContent = result.cached ? "PDF ready · cached result" : "PDF ready";
-    activateTab("preview");
+    updatePdfSplitView();
+    if (!isPdfSplitView) activateTab("preview");
   } catch (error) {
     if (compileId !== latestCompileId || activeDocument.key !== documentKey) return;
     const message = errorMessage(error);
-    if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
-    currentPdfUrl = null;
-    compiledLatexSource = null;
-    downloadPdfButton.classList.add("hidden");
-    preview.textContent = `${message}\n\nThe first compile needs an internet connection to fetch the TeX engine and required packages. Try again online, then cached packages can be used offline.`;
-    preview.classList.remove("hidden");
-    pdfPreview.classList.add("hidden");
-    activateTab("preview");
-    compileStatus.textContent = "Could not start the LaTeX engine";
+    lastCompileError = message;
+    if (currentPdfUrl) {
+      compileStatus.textContent = "Compile failed · showing previous PDF";
+      updatePdfSplitView();
+      showToast(message);
+      if (!isPdfSplitView) activateTab("preview");
+    } else {
+      preview.textContent = `${message}\n\nThe first compile needs an internet connection to fetch the TeX engine and required packages. Try again online, then cached packages can be used offline.`;
+      preview.classList.remove("hidden");
+      pdfPreview.classList.add("hidden");
+      compileStatus.textContent = "Could not start the LaTeX engine";
+      activateTab("preview");
+    }
   } finally {
     if (compileId === latestCompileId) {
       isLatexCompiling = false;
@@ -1621,17 +1711,15 @@ editor.addEventListener("input", () => {
     : editor.value;
   updateDocument(content);
   if (activeDocument.format === "latex") {
-    if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
-    currentPdfUrl = null;
-    compiledLatexSource = null;
-    pdfPreview.removeAttribute("src");
-    pdfPreview.classList.add("hidden");
-    downloadPdfButton.classList.add("hidden");
-    document.querySelector<HTMLElement>("#compile-status")!.textContent = "Source changed · compile to refresh PDF";
-    if (isPreview) {
+    lastCompileError = null;
+    document.querySelector<HTMLElement>("#compile-status")!.textContent = currentPdfUrl
+      ? "Source changed · last PDF is out of date"
+      : "Source changed · compile to preview";
+    if (isPreview && !currentPdfUrl) {
       preview.textContent = "Source changed. Compile this document to refresh the PDF preview.";
       preview.classList.remove("hidden");
     }
+    updatePdfSplitView();
   }
   void saveDraftAndQueueSync(currentDraft);
   if (isPreview && activeDocument.format === "markdown") void renderPreview();
@@ -1639,6 +1727,21 @@ editor.addEventListener("input", () => {
 editor.addEventListener("click", updateLatexOutlineSelection);
 editor.addEventListener("keyup", updateLatexOutlineSelection);
 editor.addEventListener("select", updateLatexOutlineSelection);
+focusModeButton.addEventListener("click", () => setFocusMode(!isFocusMode));
+outlineToggleButton.addEventListener("click", () => {
+  isOutlineVisible = !isOutlineVisible;
+  renderLatexOutline();
+});
+splitPreviewButton.addEventListener("click", togglePdfSplitView);
+closePdfSideViewButton.addEventListener("click", () => {
+  isPdfSplitView = false;
+  updatePdfSplitView();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !isFocusMode || document.querySelector("dialog[open]")) return;
+  setFocusMode(false);
+  focusModeButton.focus();
+});
 writeTab.addEventListener("click", () => activateTab("write"));
 previewTab.addEventListener("click", () => activateTab("preview"));
 latexSourceFileTab.addEventListener("click", () => selectLatexFile("source"));
@@ -1686,6 +1789,8 @@ templateSelect.addEventListener("change", () => {
   void saveDraftAndQueueSync(currentDraft);
   if (currentPdfUrl) URL.revokeObjectURL(currentPdfUrl);
   currentPdfUrl = null;
+  compiledLatexSource = null;
+  lastCompileError = null;
   pdfPreview.removeAttribute("src");
   downloadPdfButton.classList.add("hidden");
   document.querySelector<HTMLElement>("#compile-status")!.textContent = "Template changed · compile to preview";

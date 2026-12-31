@@ -4,6 +4,8 @@ RoamTeX is an offline-first, browser-based LaTeX and Markdown editor for writing
 
 **Creator:** [Paco Wong](https://github.com/pacowong) · **Live app:** [pacowong.github.io/roamtex](https://pacowong.github.io/roamtex/)
 
+**AI-assisted development:** GPT-6 was used to help build RoamTeX; the app itself does not require an AI model to run.
+
 ## Screenshots
 
 Write and compile an IEEE or ACM LaTeX paper in the browser. A clickable outline follows the paper's section headings and jumps to the selected source location. The editor and cached LaTeX projects are available offline; connect Google Drive when you want to sync papers between devices.
@@ -21,6 +23,7 @@ Each paper has its own editable BibTeX bibliography, ready for citations copied 
 - Multiple independent LaTeX papers and Markdown notes.
 - IEEE conference (`IEEEtran`) and ACM conference (`acmart`) templates.
 - Clickable LaTeX section outline for jumping between headings while editing.
+- Focus mode and side-by-side PDF preview while editing a paper.
 - Per-paper BibTeX bibliography editor and PDF compilation in the browser using WebAssembly.
 - Conflict review for comparing changes made on different devices.
 

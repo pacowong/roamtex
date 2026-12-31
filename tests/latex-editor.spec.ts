@@ -63,3 +63,25 @@ test("builds a LaTeX section outline that jumps to the source heading", async ({
   await expect(page.getByRole("navigation", { name: "LaTeX section outline" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
 });
+
+test("focus mode expands the LaTeX editor and can hide its outline", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /Research paper/ }).click();
+  await expect(page.getByRole("navigation", { name: "LaTeX section outline" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Enter focus mode" }).click();
+  await expect(page.getByRole("button", { name: "Exit focus mode" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".sidebar")).toBeHidden();
+  await expect(page.locator(".main-panel")).toBeVisible();
+
+  await page.getByRole("button", { name: "Hide section outline" }).click();
+  await expect(page.getByRole("navigation", { name: "LaTeX section outline" })).toBeHidden();
+  await page.getByRole("button", { name: "Show section outline" }).click();
+  await expect(page.getByRole("navigation", { name: "LaTeX section outline" })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".sidebar")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Enter focus mode" })).toHaveAttribute("aria-pressed", "false");
+});
