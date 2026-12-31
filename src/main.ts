@@ -26,6 +26,7 @@ import {
 } from "./document-model";
 import { draftStore } from "./draft-store";
 import { GoogleDriveClient } from "./google-drive";
+import { renderLineDiff } from "./conflict-review";
 import { LatexWorkspace } from "./latex-workspace";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() ?? "";
@@ -118,8 +119,35 @@ app.innerHTML = `
         <div class="sync-alert hidden" id="sync-alert" role="alert">
           <div class="alert-icon"><svg viewBox="0 0 20 20"><path d="M10 2.5 18 17H2z"/><path d="M10 7v4m0 2.5h.01"/></svg></div>
           <div class="alert-body"><strong id="alert-title">Drive changed on another device</strong><p id="alert-copy">Choose which version to keep. Your local draft is preserved.</p></div>
-          <div class="alert-actions"><button class="button button-small button-outline" id="use-drive-button" type="button">Use Drive version</button><button class="button button-small button-dark" id="keep-local-button" type="button">Keep my edits</button></div>
+          <div class="alert-actions"><button class="button button-small button-outline" id="review-conflict-button" type="button">Review differences</button><button class="button button-small button-outline" id="use-drive-button" type="button">Use Drive version</button><button class="button button-small button-dark" id="keep-local-button" type="button">Keep my edits</button></div>
         </div>
+
+        <dialog class="conflict-dialog" id="conflict-dialog" aria-labelledby="conflict-dialog-heading">
+          <div class="conflict-dialog-content">
+            <div class="conflict-dialog-heading">
+              <div><span class="eyebrow">DRIVE SYNC CONFLICT</span><h2 id="conflict-dialog-heading">Review changes</h2></div>
+              <button class="icon-button" id="close-conflict-dialog" type="button" aria-label="Close conflict review">×</button>
+            </div>
+            <p class="conflict-dialog-intro">Both versions are compared with the last version synced on this device. Edit the resolved text below, then save it back to Drive.</p>
+            <div class="conflict-diff-grid">
+              <section class="conflict-diff-panel" aria-labelledby="conflict-local-heading">
+                <h3 id="conflict-local-heading">This device</h3>
+                <div id="conflict-local-diff" class="conflict-diff-source" aria-label="This device changes"></div>
+              </section>
+              <section class="conflict-diff-panel" aria-labelledby="conflict-drive-heading">
+                <h3 id="conflict-drive-heading">Google Drive</h3>
+                <div id="conflict-drive-diff" class="conflict-diff-source" aria-label="Google Drive changes"></div>
+              </section>
+            </div>
+            <label class="conflict-merge-label" for="conflict-merge-source">Resolved document</label>
+            <textarea id="conflict-merge-source" spellcheck="false" aria-label="Resolved document source"></textarea>
+            <p class="conflict-save-note">Your merged version stays on this device until Drive accepts the update.</p>
+            <div class="conflict-dialog-actions">
+              <button class="button button-outline" id="cancel-conflict-review" type="button">Back</button>
+              <button class="button button-dark" id="apply-conflict-merge" type="button">Save merged version</button>
+            </div>
+          </div>
+        </dialog>
 
         <section class="editor-card" id="editor-card" aria-label="Markdown editor">
           <div class="editor-topline">
@@ -174,6 +202,10 @@ const syncStatus = document.querySelector<HTMLElement>("#sync-status")!;
 const syncDot = document.querySelector<HTMLElement>("#sync-dot")!;
 const setupBanner = document.querySelector<HTMLElement>("#setup-banner")!;
 const syncAlert = document.querySelector<HTMLElement>("#sync-alert")!;
+const conflictDialog = document.querySelector<HTMLDialogElement>("#conflict-dialog")!;
+const localConflictDiff = document.querySelector<HTMLElement>("#conflict-local-diff")!;
+const driveConflictDiff = document.querySelector<HTMLElement>("#conflict-drive-diff")!;
+const conflictMergeSource = document.querySelector<HTMLTextAreaElement>("#conflict-merge-source")!;
 const toast = document.querySelector<HTMLElement>("#toast")!;
 
 let accessToken: string | null = null;
@@ -362,6 +394,10 @@ function updateDocumentInteractivity() {
   const loading = isLoadingDriveDocument || isSwitchingDocument || isResolvingConflict;
   newDocumentButton.disabled = isBusy || isSwitchingDocument || isRenamingTitle || Boolean(pendingConflict);
   editor.readOnly = loading;
+  conflictMergeSource.readOnly = isBusy || isResolvingConflict;
+  document.querySelector<HTMLButtonElement>("#close-conflict-dialog")!.disabled = isBusy || isResolvingConflict;
+  document.querySelector<HTMLButtonElement>("#cancel-conflict-review")!.disabled = isBusy || isResolvingConflict;
+  document.querySelector<HTMLButtonElement>("#apply-conflict-merge")!.disabled = isBusy || isResolvingConflict || !pendingConflict;
   latexSourceFileTab.disabled = loading;
   latexBibFileTab.disabled = loading;
   templateSelect.disabled = loading || isBusy || isRenamingTitle || isLatexCompiling;
@@ -628,6 +664,77 @@ function showConflict(remoteContent: string, remoteVersion: string, message = "T
   document.querySelector("#alert-copy")!.textContent = `${message} Your local edits are saved on this device.`;
   syncAlert.classList.remove("hidden");
   setSyncStatus("Drive changed elsewhere · choose a version", "error");
+}
+
+function renderConflictReview(mergedContent = currentDraft.content) {
+  if (!pendingConflict) return;
+  renderLineDiff(localConflictDiff, currentDraft.baselineContent, currentDraft.content);
+  renderLineDiff(driveConflictDiff, currentDraft.baselineContent, pendingConflict.content);
+  conflictMergeSource.value = mergedContent;
+}
+
+function openConflictReview() {
+  if (!pendingConflict) return;
+  renderConflictReview();
+  conflictDialog.showModal();
+  conflictMergeSource.focus();
+}
+
+async function applyMergedConflict() {
+  if (!pendingConflict || !currentDraft.fileId || isBusy) return;
+  const conflict = pendingConflict;
+  const mergedContent = conflictMergeSource.value;
+  isResolvingConflict = true;
+  updateDocumentInteractivity();
+  setBusy(true);
+  try {
+    let latestContent = conflict.content;
+    let latestVersion = conflict.version;
+    let latestName = currentDraft.baselineFileName ?? currentDocumentFileName();
+    if (accessToken && navigator.onLine) {
+      const latest = await driveClient.getFile(currentDraft.fileId);
+      latestContent = latest.version === conflict.version
+        ? conflict.content
+        : await driveClient.readContent(latest.id);
+      if (latestContent !== conflict.content) {
+        showConflict(latestContent, latest.version ?? "", "Google Drive changed again while you were reviewing the conflict.");
+        renderConflictReview(mergedContent);
+        showToast("Drive changed again. Review the refreshed comparison before saving.");
+        return;
+      }
+      latestVersion = latest.version ?? conflict.version;
+      latestName = latest.name ?? latestName;
+    }
+
+    currentDraft.content = mergedContent;
+    currentDraft.baselineContent = latestContent;
+    currentDraft.version = latestVersion;
+    currentDraft.baselineFileName = latestName;
+    updateDocument(mergedContent);
+    await persistDraft();
+    pendingConflict = null;
+    syncAlert.classList.add("hidden");
+    conflictDialog.close();
+    updateActiveDocumentUI();
+    setBusy(false);
+    isResolvingConflict = false;
+    updateDocumentInteractivity();
+    if (!accessToken || !navigator.onLine) {
+      setSyncStatus("Merged version saved on this device · sync when online", "local");
+      showToast("Merged version saved on this device. It will sync when you reconnect.");
+      return;
+    }
+    const synced = await syncDocument();
+    if (synced) showToast("Merged version synced with Google Drive.");
+    else if (!pendingConflict) showToast("Merged version saved on this device.");
+  } catch (error) {
+    setSyncStatus(errorMessage(error), "error");
+    showToast(errorMessage(error));
+  } finally {
+    setBusy(false);
+    isResolvingConflict = false;
+    updateDocumentInteractivity();
+  }
 }
 
 async function requestAccessToken(): Promise<string> {
@@ -1431,6 +1538,10 @@ templateSelect.addEventListener("change", () => {
 });
 document.querySelector("#use-drive-button")!.addEventListener("click", () => void useDriveVersion());
 document.querySelector("#keep-local-button")!.addEventListener("click", () => void keepLocalVersion());
+document.querySelector<HTMLButtonElement>("#review-conflict-button")!.addEventListener("click", openConflictReview);
+document.querySelector<HTMLButtonElement>("#close-conflict-dialog")!.addEventListener("click", () => conflictDialog.close());
+document.querySelector<HTMLButtonElement>("#cancel-conflict-review")!.addEventListener("click", () => conflictDialog.close());
+document.querySelector<HTMLButtonElement>("#apply-conflict-merge")!.addEventListener("click", () => void applyMergedConflict());
 document.querySelector("#download-button")!.addEventListener("click", () => {
   const isBibFile = activeDocument.format === "latex" && activeLatexFile === "bibliography";
   const content = isBibFile ? editor.value : currentDraft.content;

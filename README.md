@@ -32,6 +32,7 @@ The first compile on each device needs an internet connection to download the en
 - `src/main.ts` owns the browser UI and coordinates document, sync, and conflict state.
 - `src/document-model.ts` defines document templates and pure title and BibTeX helpers.
 - `src/draft-store.ts` owns IndexedDB reads and writes; each document has its own stored draft.
+- `src/conflict-review.ts` renders line diffs for offline and Drive versions without interpreting document syntax.
 - `src/google-drive.ts` contains the authenticated Drive API client and file operations.
 - `src/latex-workspace.ts` prepares project files and owns the WebAssembly compiler lifecycle.
 
@@ -44,7 +45,7 @@ Keep Drive HTTP requests and local persistence inside their clients. The UI owns
 3. Open the same app on a second browser/device, connect the same Google account, and confirm it loads the same file.
 4. Edit from either device and wait for the other one to receive the change. The app checks Drive when it regains focus and periodically while open.
 5. To check offline behavior, take one connected device offline, edit the document, then reconnect it. The edit should sync after reconnection.
-6. To check conflict handling, make different edits on two devices before either one syncs. The app should offer the Drive copy or the local copy and preserve local edits until you choose.
+6. To check conflict handling, make different edits on two devices before either one syncs. Review changes to compare each version with the last synced text, edit a combined version, or keep either complete version. If Drive changes again while you review, the comparison refreshes and your merge text is preserved.
 
 Each device must connect and load the workspace once while online before it can edit that workspace offline. The app shell and local drafts are cached by the PWA; Google authorization and Drive sync require a network connection. For LaTeX, compile the document and use its packages online once on each device before relying on offline compilation.
 

@@ -544,3 +544,48 @@ test("detects a remote edit while this device has offline changes", async ({ pag
   await page.getByRole("button", { name: "Keep my edits" }).click();
   await expect.poll(() => drive.content).toBe("# Shared notes\n\nLocal offline edit.");
 });
+
+test("shows both sides of a conflict and syncs a manual merge", async ({ page, context }) => {
+  const drive: FakeDrive = { content: "# Shared notes\n\nOriginal version.", version: 1 };
+  await installGoogleMocks(page, drive);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect Drive" }).click();
+
+  await context.setOffline(true);
+  await page.getByRole("textbox", { name: "Markdown source" }).fill("# Shared notes\n\nLocal offline edit.");
+  drive.content = "# Shared notes\n\nEdited on another device.";
+  drive.version = 2;
+  await context.setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+  await expect(page.getByRole("alert")).toContainText("Drive changed on another device");
+  await page.getByRole("button", { name: "Review differences" }).click();
+  const conflictReview = page.getByRole("dialog", { name: "Review changes" });
+  await expect(conflictReview).toBeVisible();
+  await expect(page.locator("#conflict-local-diff")).toContainText("Local offline edit.");
+  await expect(page.locator("#conflict-drive-diff")).toContainText("Edited on another device.");
+
+  const merged = "# Shared notes\n\nLocal offline edit.\n\nEdited on another device.";
+  await page.getByRole("textbox", { name: "Resolved document source" }).fill(merged);
+  drive.content = "# Shared notes\n\nEdited on another device.\n\nA newer remote edit.";
+  drive.version = 3;
+  await page.getByRole("button", { name: "Save merged version" }).click();
+
+  await expect(page.getByRole("alert")).toContainText("Drive changed again");
+  await expect(page.locator("#conflict-drive-diff")).toContainText("A newer remote edit.");
+  await expect(page.getByRole("textbox", { name: "Resolved document source" })).toHaveValue(merged);
+  expect(drive.content).toContain("A newer remote edit.");
+
+  const finalMerge = `${merged}\n\nA newer remote edit.`;
+  await context.setOffline(true);
+  await page.getByRole("textbox", { name: "Resolved document source" }).fill(finalMerge);
+  await page.getByRole("button", { name: "Save merged version" }).click();
+  await expect(conflictReview).toBeHidden();
+  expect(drive.content).toContain("A newer remote edit.");
+  await context.setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+  await expect.poll(() => drive.content).toBe(finalMerge);
+  await expect(page.getByRole("alert")).toBeHidden();
+  await expect(conflictReview).toBeHidden();
+});

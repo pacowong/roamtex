@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@siglum/engine": "^0.2.2",
+    "diff": "^10.0.1",
     "dompurify": "^3.2.6",
     "marked": "^15.0.12"
   },
